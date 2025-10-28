@@ -1,0 +1,571 @@
+!Copyright (C) 2012 Ville Uski and Alexander Strohmaier
+
+    !This program is free software: you can redistribute it and/or modify
+    !it under the terms of the GNU General Public License as published by
+    !the Free Software Foundation, either version 3 of the License, or
+    !(at your option) any later version.
+
+    !This program is distributed in the hope that it will be useful,
+    !but WITHOUT ANY WARRANTY; without even the implied warranty of
+    !MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+    !GNU General Public License for more details.
+
+    !You should have received a copy of the GNU General Public License
+    !along with this program.  If not, see <http://www.gnu.org/licenses/>.
+
+
+module tasks
+
+use params
+implicit none
+public
+
+integer, dimension(20), private :: isav
+real(WP), dimension(20), private :: rsav
+logical, dimension(20), private :: lsav
+character(len=100), dimension(20), private :: csav
+real(WP), dimension(6), private :: pcom,xicom
+integer, private :: ncom
+
+contains
+
+subroutine task1(ell1,ell2,ell3,t1,t2,t3,N,lam0,lam1,dlam1,dlam2,nb1,ouf,rc, &
+    nsig,bisec,nbi,sig0,ouf2,nr,rtol,atol,tans)
+  ! This routine can be called from the main routine. It searches for
+  ! the eigenvalues of the Laplace operator on a hyperbolic surface
+  ! given by MW - Fenchel-Nielsen parameters.
+
+  use params
+  use surface, only : init, getrelsingval
+  use util, only : free_memory
+  implicit none
+  integer, parameter :: nsmax = 9 ! max number of singular values given
+
+  real(WP), intent(in) :: ell1,ell2,ell3 ! length parameters
+  real(WP), intent(in) :: t1,t2,t3 ! twisting parameters
+  integer, intent(in) :: N, nb1, nsig, nbi, nr
+  real(WP), intent(in) :: lam0,lam1,dlam1,dlam2,rc,sig0,rtol,atol
+  character(len=*), intent(in) :: ouf,ouf2
+  logical, intent(in) :: bisec,tans
+
+  real(WP) :: x1,x2,x3,y1,y2,y3,dlam,lam,x4,x5,y4,y5
+  real(WP), dimension(nsmax) :: sigs
+  real(WP), dimension(:,:), allocatable :: s0
+  character(len=100) :: fm1,fm2
+  integer :: i,j,it,ns,nlam
+
+  !write(*,*) 'precision = ',prec
+  !write(*,*) 'epsilon   = ',eps
+  !write(*,*) 'tiny   = ',beta
+  !write(*,*) 'huge   = ',inf
+
+  ns = nsig
+  if(nsig < 1) then
+    ns = 1
+  else if(nsig > nsmax) then
+    ns = nsmax
+  end if
+  ! output formats
+  if(prec < 10) then
+    write(fm1,10) prec+10,prec
+    if(nsig < 9) then
+      write(fm2,11) nsig+1,prec+10,prec
+    else
+      write(fm2,12) nsig+1,prec+10,prec
+    end if
+   else
+    write(fm1,13) prec+10,prec
+    if(nsig < 9) then
+      write(fm2,14) nsig+1,prec+10,prec
+    else
+      write(fm2,15) nsig+1,prec+10,prec
+    end if
+   end if
+10 format('(2G',I2,'.',I1,')')
+11 format('(',I1,'G',I2,'.',I1,')')
+12 format('(',I2,'G',I2,'.',I1,')')
+13 format('(2G',I2,'.',I2,')')
+14 format('(',I1,'G',I2,'.',I2,')')
+15 format('(',I2,'G',I2,'.',I2,')')
+
+  ! initialize the surface
+  !call init(ell1,ell2,ell3,t1,t2,t3,N,nb1,nr,rc,rtol,atol, &
+  !  ni,tans,lam1)
+  call init(ell1,ell2,ell3,t1,t2,t3,N,nb1,nr,rc,rtol,atol, &
+    tans)
+
+  !----------------------------------------------------------------!
+  ! Compute the smallest singular value for various values of the           !
+  ! eigenvalue lambda.  The sought eigenvalues are zeros of this   !
+  ! function.                                                      !
+  !----------------------------------------------------------------!
+
+  ! create an array for the data
+  if(bisec) then
+    dlam = dlam1
+    nlam = ceiling((lam1-lam0)/dlam)+1
+    allocate(s0(nlam,2))
+  end if
+    
+  open(99,file=ouf,status='unknown')
+  lam = lam0
+  nlam = 0
+  do while(lam <= lam1)
+    call getrelsingval(lam,sigs(1:ns))
+    call free_memory
+    write(*,fm1) lam,sigs(1)
+    write(99,fm2) lam,sigs(1:ns)
+    if(bisec) then
+      nlam = nlam+1
+      s0(nlam,1) = lam
+      s0(nlam,2) = sigs(1)
+    end if
+    dlam = max(dlam1,sqrt(lam+1)*sigs(1)*dlam2)
+    lam = lam +  dlam
+  end do
+  close(99)
+
+  ! search for eigenvalues, if requested
+  if(bisec) then
+    !write(*,*) 'Searching for eigenvalues...'
+    open(99,file=ouf2,status='unknown')
+    j = 0
+    do i = 2,nlam-1
+      if(s0(i,2)<sig0 .and. s0(i,2)<s0(i-1,2) .and. s0(i,2)<s0(i+1,2)) then
+        x1 = s0(i-1,1)
+        x2 = s0(i,1)
+        x3 = s0(i+1,1)
+        y1 = s0(i-1,2)
+        y2 = s0(i,2)
+        y3 = s0(i+1,2)
+        ! estimate the eigenvalue by a form of regula falsi method
+        do it = 1,nbi
+          ! check the case when the zero in between x1 and x2
+          x4 = (y2*x1+y1*x2)/(y1+y2)
+          call getrelsingval(x4,sigs(1:ns))
+          call free_memory
+          write(*,fm1) x4,sigs(1)
+          y4 = sigs(1)
+          ! check the case when the zero in between x2 and x3
+          x5 = (y3*x2+y2*x3)/(y2+y3)
+          call getrelsingval(x5,sigs(1:ns))
+          call free_memory
+          !write(*,fm1) x5,sigs(1)
+          y5 = sigs(1)
+          if(y4 < y5) then ! it is between x1 and x2
+            x3 = x2
+            x2 = x4
+            y3 = y2
+            y2 = y4
+            lam = x4
+          else             ! it is between x2 and x3
+            x1 = x2
+            x2 = x5
+            y1 = y2
+            y2 = y5
+            lam = x5
+          end if
+          if((x3-x1)/x2 <= eps) then
+            ! end the search
+            write(*,'(2A,I3,A)') 'Algorithm reached the highest possible ', &
+              'precision after ',it,' iterations.'
+            exit
+          end if
+        end do
+        j = j+1
+        call getrelsingval(lam,sigs(1:ns))
+        call free_memory
+        write(*,'(A,I3,A1)',advance='no') 'Estimated eigenvalue n:o',j,':'
+        write(*,fm1) lam,sigs(1)
+        write(99,fm2) lam,sigs(1:ns)
+      end if
+    end do
+    close(99)
+    deallocate(s0)
+  end if
+  return
+end subroutine task1
+
+
+
+subroutine task2(infile,ell1,ell2,ell3,t1,t2,t3,N,nb1,rc,nr, &
+  rtol,atol,tans,sig0,nsig)
+
+  !-----------------------------------------------------------------------------!
+  ! This task  writes the eigenvectors obtained                                 !
+  ! These vectors give the coefficients for each mode when the eigenfunction is !
+  ! expanded in them.                                                           !
+  !-----------------------------------------------------------------------------!
+
+  use params
+  use surface, only : init, writeevec
+  implicit none
+
+  character(len=*) :: infile
+  real(WP), intent(in) :: ell1,ell2,ell3 ! length parameters
+  real(WP), intent(in) :: t1,t2,t3 ! twisting parameters
+  integer, intent(in) :: N, nb1, nr
+  real(WP), intent(in) :: rc,rtol,atol,sig0
+  logical, intent(in) :: tans
+  integer, intent(in) :: nsig
+
+  real(WP), dimension(:), allocatable :: lams
+  real(WP) :: lam
+  integer :: ilam,i0,nlam
+  character(len=8) :: ouf
+  
+  ! read the eigenvalues from the given file
+  open(99,file=infile,status='old')
+  nlam = 0
+  do
+    read(99,*,end=1) 
+    nlam = nlam+1
+  end do
+1 close(99)
+  if(nlam <= 0) then
+    write(*,*) 'Error in task3: Wrong values of nlam.',nlam,size(lams)
+    stop
+  end if
+  allocate(lams(nlam))
+  open(99,file=infile,status='old')
+  do ilam = 1,nlam
+    read(99,*) lams(ilam)
+  end do
+  close(99)
+
+  ! initialize the surface
+  call init(ell1,ell2,ell3,t1,t2,t3,N,nb1,nr,rc,rtol,atol,tans)
+
+  do ilam = 1,nlam
+    lam = lams(ilam)
+    write(*,*) 'lambda = ',lam
+    write(ouf,'("v.",I4.4)') ilam
+    ! use unformatted output
+    open(99,file=ouf,status='unknown') ! formatted output
+    !open(99,file=ouf,status='unknown',form='unformatted')
+    ! write the eigenvector(s) into a file
+    call writeevec(lam,sig0,nsig,99)
+    close(99)
+  end do
+
+  return
+end subroutine task2
+
+
+
+subroutine task3(ell1,ell2,ell3,t1,t2,t3,dlam,N,nb1,rc, &
+    nsig,nbi,ouf2,ouf3,nr,rtol,atol,tans)
+
+  ! this routine takes previously calculated eigenvalues, and tries to refine
+  ! them.
+
+  use params
+  use surface, only : init, getrelsingval
+  implicit none
+
+  real(WP), intent(in) :: ell1,ell2,ell3 ! length parameters
+  real(WP), intent(in) :: t1,t2,t3 ! twisting parameters
+  integer, intent(in) :: nsig, N, nb1, nr, nbi
+  character(len=*), intent(in) :: ouf2,ouf3
+  real(WP), intent(in) :: rc,rtol,atol,dlam
+  logical, intent(in) :: tans
+
+  real(WP), dimension(:), allocatable :: lams
+  integer :: ilam,i0,nlam,iovar
+  real(WP) :: x1,x2,x3,x4,x5,y1,y2,y3,y4,y5,lam
+  real(WP), dimension(nsig) :: sigs
+  real(WP), dimension(:,:), allocatable :: s0
+  character(len=100) :: fm1,fm2,my_ouf3,my_ouf2
+  integer :: i,j,it
+  integer :: my_nlam,nlam1,nlam2,ilam2
+  integer :: ierr,my_id,nthreads
+  character(len=3) :: cid
+
+  my_id=0
+  nthreads=1
+  ! output formats
+  if(prec < 10) then
+    write(fm1,10) prec+10,prec
+    if(nsig < 9) then
+      write(fm2,11) nsig+1,prec+10,prec
+    else
+      write(fm2,12) nsig+1,prec+10,prec
+    end if
+   else
+    write(fm1,13) prec+10,prec
+    if(nsig < 9) then
+      write(fm2,14) nsig+1,prec+10,prec
+    else
+      write(fm2,15) nsig+1,prec+10,prec
+    end if
+   end if
+10 format('(2G',I2,'.',I1,')')
+11 format('(',I1,'G',I2,'.',I1,')')
+12 format('(',I2,'G',I2,'.',I1,')')
+13 format('(2G',I2,'.',I2,')')
+14 format('(',I1,'G',I2,'.',I2,')')
+15 format('(',I2,'G',I2,'.',I2,')')
+  
+  ! read the eigenvalues from the given file
+  ! first, get the names of the eigenvalue files (input = my_ouf2 /output = my_ouf3)
+  write(cid,'(I3.3)') my_id
+  my_ouf2 = trim(ouf2) // '.' // cid
+  my_ouf3 = trim(ouf3) // '.' // cid
+  open(99,file=my_ouf2,status='old')
+  nlam = 0
+  do
+    read(99,*,end=2) 
+    nlam = nlam+1
+  end do
+2 close(99)
+  if(nlam <= 0) then
+    write(*,*) 'Error in task3: Wrong values of nlam.',nlam
+    stop
+  end if
+  allocate(lams(nlam))
+  allocate(s0(3*nlam,nsig+1))
+  s0 = zero
+  open(99,file=my_ouf2,status='old')
+  do ilam = 1,nlam
+    read(99,*,iostat=iovar) lam
+    s0(3*ilam-1,1) = lam
+    s0(3*ilam-2,1) = lam-dlam
+    s0(3*ilam,1)   = lam+dlam
+  end do
+  close(99)
+  if(iovar /= 0) then
+    write(*,*) 'Error while reading data in task3. iovar = ',iovar
+    stop
+  end if
+  write(*,*) 'Thread ',my_id,' original eigenvalues:'
+  do ilam = 1,nlam
+    write(*,'(G20.10)') s0(3*ilam-1,1)
+  end do
+
+  ! initialize the surface
+  call init(ell1,ell2,ell3,t1,t2,t3,N,nb1,nr,rc,rtol,atol,tans)
+
+  ! refine the previous eigenvalues
+  open(99,file=my_ouf3,status='unknown')
+  write(*,*) 'Improving the eigenvalues...'
+  do i = 1,nlam
+    call getrelsingval(s0(3*i-2,1),s0(3*i-2,2:))
+    call getrelsingval(s0(3*i-1,1),s0(3*i-1,2:))
+    call getrelsingval(s0(3*i,1),s0(3*i,2:))
+    if(s0(3*i-1,2) < s0(3*i-2,2) .and. s0(3*i-1,2) < s0(3*i,2)) then
+      x1 = s0(3*i-2,1)
+      x2 = s0(3*i-1,1)
+      x3 = s0(3*i,1)
+      y1 = s0(3*i-2,2)
+      y2 = s0(3*i-1,2)
+      y3 = s0(3*i,2)
+      ! estimate the eigenvalue by a form of regula falsi method
+      do it = 1,nbi
+        ! check the case when the zero in between x1 and x2
+        x4 = (y2*x1+y1*x2)/(y1+y2)
+        call getrelsingval(x4,sigs(1:nsig))
+        write(*,fm1) x4,sigs(1)
+        y4 = sigs(1)
+        ! check the case when the zero in between x2 and x3
+        x5 = (y3*x2+y2*x3)/(y2+y3)
+        call getrelsingval(x5,sigs(1:nsig))
+        !write(*,fm1) x5,sigs(1)
+        y5 = sigs(1)
+        if(y4 < y5) then ! it is between x1 and x2
+          x3 = x2
+          x2 = x4
+          y3 = y2
+          y2 = y4
+          lam = x4
+        else             ! it is between x2 and x3
+          x1 = x2
+          x2 = x5
+          y1 = y2
+          y2 = y5
+          lam = x5
+        end if
+        if((x3-x1)/x2 <= eps) then
+          ! end the search
+          write(*,'(2A,I3,A)') 'Algorithm reached the highest possible ', &
+            'precision after ',it,' iterations.'
+          exit
+        end if
+      end do
+      call getrelsingval(lam,sigs(1:nsig))
+      write(*,'(A,I3,A1)',advance='no') 'Estimated eigenvalue n:o',i,':'
+      write(*,fm1) lam,sigs(1)
+      write(99,fm2) lam,sigs(1:nsig)
+    else
+      write(*,*) 'Could not refine eigenvalue n:o',i
+      write(99,fm2) lam,s0(3*i-1,2:2+nsig-1)
+      cycle
+    end if
+  end do
+  close(99)
+  deallocate(s0)
+
+  return
+end subroutine task3
+
+
+subroutine task4(infile,ouf4,ell1,ell2,ell3,t1,t2,t3,N,nb1,rc,nr, &
+  rtol,atol,tans,sig0,nsig,ilam0)
+
+  !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+  !This gives an error estimate for a given list of eigenvalues!
+  !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+
+  use params
+  use surface, only : init, writeerror
+  implicit none
+
+  character(len=*) :: infile
+  character(len=*), intent(in) :: ouf4
+  real(WP), intent(in) :: ell1,ell2,ell3 ! length parameters
+  real(WP), intent(in) :: t1,t2,t3 ! twisting parameters
+  integer, intent(in) :: N, nb1, nr
+  real(WP), intent(in) :: rc,rtol,atol,sig0
+  logical, intent(in) :: tans
+  integer, intent(in) :: nsig
+  integer, intent(in), optional :: ilam0
+  
+  integer :: ierr,my_id,nthreads
+  character(len=100) :: fm1,fm2
+
+  real(WP), dimension(:), allocatable :: lams
+  real(WP) :: lam
+  integer :: ilam,i0,nlam
+  character(len=8) :: ouf
+  
+   my_id=0
+  nthreads=1
+  ! output formats
+  if(prec < 10) then
+    write(fm1,10) prec+10,prec
+    if(nsig < 9) then
+      write(fm2,11) nsig+1,prec+10,prec
+    else
+      write(fm2,12) nsig+1,prec+10,prec
+    end if
+   else
+    write(fm1,13) prec+10,prec
+    if(nsig < 9) then
+      write(fm2,14) nsig+1,prec+10,prec
+    else
+      write(fm2,15) nsig+1,prec+10,prec
+    end if
+   end if
+10 format('(2G',I2,'.',I1,')')
+11 format('(',I1,'G',I2,'.',I1,')')
+12 format('(',I2,'G',I2,'.',I1,')')
+13 format('(2G',I2,'.',I2,')')
+14 format('(',I1,'G',I2,'.',I2,')')
+15 format('(',I2,'G',I2,'.',I2,')')
+ 
+  ! read the eigenvalues from the given file
+  open(99,file=infile,status='old')
+  nlam = 0
+  do
+    read(99,*,end=1) 
+    nlam = nlam+1
+  end do
+1 close(99)
+  if(nlam <= 0) then
+    write(*,*) 'Error in task4: Wrong values of nlam.',nlam,size(lams)
+    stop
+  end if
+  allocate(lams(nlam))
+  open(99,file=infile,status='old')
+  do ilam = 1,nlam
+    read(99,*) lams(ilam)
+  end do
+  close(99)
+
+  ! initialize the surface
+  call init(ell1,ell2,ell3,t1,t2,t3,N,nb1,nr,rc,rtol,atol,tans)
+
+  i0 = 0
+  if(present(ilam0)) then
+    i0 = ilam0-1
+  end if
+  open(99,file=ouf4,status='unknown')
+  do ilam = 1,nlam
+    lam = lams(ilam)
+    ! write the errors into the file
+    call writeerror(lam,sig0,nsig,99,fm2)
+  end do
+  close(99)
+  return
+end subroutine task4
+
+
+subroutine task5(infile,dataoutfile,ell1,ell2,ell3,t1,t2,t3,N,nb1,rc,nsig,nr, &
+  rtol,atol,dl,sig0,tans)
+
+  !--------------------------------------------------------------!
+  ! This routine can be called from the main routine. It takes a !
+  ! set of eigenvalues as input and calculates the corresponding !
+  ! eigenfunctions at grid-points defined by dl. The eigenvectors !
+  ! are real and normalized. The input parameters are a          !
+  ! subset of those given to task1. Normally this routine is     !
+  ! called after running task1, task3 or task4. 
+  !--------------------------------------------------------------!
+
+  use params
+  use surface, only : init, plot
+  implicit none
+
+  character(len=*) :: infile, dataoutfile
+  real(WP), intent(in) :: ell1,ell2,ell3 ! length parameters
+  real(WP), intent(in) :: t1,t2,t3 ! twisting parameters
+  integer, intent(in) :: nsig, N, nb1, nr
+  real(WP), intent(in) :: rc,rtol,atol,dl,sig0
+  logical, intent(in) :: tans
+
+  real(WP), dimension(:), allocatable :: lams
+  real(WP) :: lam
+  integer :: ilam,i0,nlam
+  character(len=13) :: ouf
+  
+  ! read the eigenvalues from the given file
+  open(99,file=infile,status='old')
+  nlam = 0
+  do
+    read(99,*,end=1) 
+    nlam = nlam+1
+  end do
+1 close(99)
+  if(nlam <= 0) then
+    write(*,*) 'Error in task5: Wrong values of nlam.',nlam,size(lams)
+    stop
+  end if
+  allocate(lams(nlam))
+  open(99,file=infile,status='old')
+  do ilam = 1,nlam
+    read(99,*) lams(ilam)
+  end do
+  close(99)
+
+  ! initialize the surface
+  call init(ell1,ell2,ell3,t1,t2,t3,N,nb1,nr,rc,rtol,atol,tans)
+
+  open(98,file=dataoutfile,status='unknown')
+  do ilam = 1,nlam
+     lam = lams(ilam)
+     write(*,*) 'lambda = ',lam,'file-extension = ',ilam
+     write(ouf,'("psi.",I4.4)') ilam
+     open(99,file=ouf,status='unknown')
+      ! plot the eigenfunctions into a file
+      call plot(lam,nsig,99,dl,sig0)
+      !say which file corresponds to which eigenvalue
+      write(98,*) ouf, lam
+     close(99)
+   end do
+   close(98)
+  return
+end subroutine task5
+
+
+
+
+end module tasks

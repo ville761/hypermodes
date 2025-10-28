@@ -1,0 +1,28 @@
+!Copyright (C) 2012 Ville Uski and Alexander Strohmaier
+
+    !This program is free software: you can redistribute it and/or modify
+    !it under the terms of the GNU General Public License as published by
+    !the Free Software Foundation, either version 3 of the License, or
+    !(at your option) any later version.
+
+    !This program is distributed in the hope that it will be useful,
+    !but WITHOUT ANY WARRANTY; without even the implied warranty of
+    !MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+    !GNU General Public License for more details.
+
+    !You should have received a copy of the GNU General Public License
+    !along with this program.  If not, see <http://www.gnu.org/licenses/>.
+
+module params
+  integer, parameter :: WP = kind(1.0D0)
+  real(WP), parameter :: pi = 3.1415926535897932384626433832795028841968_wp
+  real(WP), parameter :: twopi = 6.2831853071795864769252867665590057683936_wp
+  real(WP), parameter :: roottwo = 1.4142135623730950488016887242096980786_wp
+  real(WP), parameter :: two = 2.0_wp, one = 1.0_wp, zero = 0.0_wp, half = 0.5_wp
+  complex(WP), parameter :: one_c = (1.0_wp,0.0_wp)
+  complex(WP), parameter :: iu = (0.0_wp,1.0_wp)
+  real(WP), parameter :: eps = epsilon(1.0_wp)
+  real(WP), parameter :: beta = tiny(1.0_wp)
+  real(WP), parameter :: inf = huge(1.0_wp)
+  integer, parameter :: prec = precision(1.0_wp)
+end module params

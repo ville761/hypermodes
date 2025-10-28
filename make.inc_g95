@@ -1,0 +1,20 @@
+FC	= g95
+F77	= g95
+# compiler options for optimizing
+#OPT	= -funroll-all-loops -O3
+# for debugging
+OPT	= -O0 -g -pg
+#
+#  The archiver and the flag(s) to use when building archive (library)
+#  If you system has no ranlib, set RANLIB = echo.
+#
+ARCH     = ar
+ARCHFLAGS= cr
+RANLIB   = ranlib
+
+BLAS	= $(HOME)/lib/blas_$(FC).a
+LAPACK	= $(HOME)/lib/lapack_$(FC).a
+
+#LIBS	= $(LAPACK) $(BLAS)
+LIBS	= -pg
+MODS	=

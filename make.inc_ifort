@@ -1,0 +1,26 @@
+FC	= ifort
+# compiler options for optimizing
+# double precision
+OPT	= -funroll-all-loops -O3
+#OPT	= -O3 -i4 -r8 -automatic -DMPI=1
+# for debugging
+#OPT	= -O0 -g -i4 -r8 -ftrapuv -DMPI=0
+# quadruple precision 
+#OPT	= -O2 -fp-stack-check -fpe0 -double-size 128 -DMPI=1 -i4
+# for debugging
+#OPT	= -O0 -g -i4 -automatic -ftrapuv -double-size 128 -DMPI=0
+F77OPT	= -fixed $(OPT)
+#
+#  The archiver and the flag(s) to use when building archive (library)
+#  If you system has no ranlib, set RANLIB = echo.
+#
+ARCH     = xiar
+ARCHFLAGS= cr
+RANLIB   = ranlib
+
+#MKLPATH = /opt/intel/mkl/
+#MKLINCLUDE = /opt/intel/mkl/include/ia32
+
+LIBS	= -lmkl_intel_ilp64 -lmkl_sequential -lmkl_solver_ilp64 -lmkl_lapack95_ilp64 -lmkl_core 
+
+#MODS    =  -I$(MKLINCLUDE)
