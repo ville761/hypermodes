@@ -2,7 +2,7 @@
 FC	= gfortran
 F77	= gfortran
 # compiler options for optimizing
-OPT	= -funroll-all-loops -O2 -ffree-line-length-none -DMPI=0
+OPT	= -cpp -funroll-all-loops -O2 -ffree-line-length-none -DMPI=0
 #OPT2	= -funroll-all-loops -O2
 # for debugging
 #OPT	= -O0 -g -pg -ffree-line-length-none
@@ -17,8 +17,23 @@ ARCH     = ar
 ARCHFLAGS= cr
 RANLIB   = ranlib
 
+ifeq ($(OS),Windows_NT)
+EXEEXT	= .exe
+RM	= del /Q /F
+LDFLAGS	= -static
+else
+EXEEXT	=
+RM	= rm -f
+LDFLAGS	=
+endif
+
+ifeq ($(OS),Windows_NT)
+BLAS	=
+LAPACK	=
+else
 BLAS	= -lblas
 LAPACK	= -llapack
+endif
 #ATLAS	= -latlas
 
 LIBS	= $(LAPACK) $(BLAS)

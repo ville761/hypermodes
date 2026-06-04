@@ -31,12 +31,11 @@ OBJS2 =	dlsode.o dintdy.o dstode.o dcfode.o dprepj.o dsolsy.o dewset.o \
 #	dstoda.o dbnorm.o dfnorm.o
 
 all:	$(OBJS2)
-	$(ARCH) $(ARCHFLAGS) odepack.a $(OBJS2)
-	$(RANLIB) odepack.a
-	mv odepack.a ..
+	$(ARCH) $(ARCHFLAGS) ../odepack.a $(OBJS2)
+	$(RANLIB) ../odepack.a
 
 %.o:	%.f
 	$(F77) -c $(F77OPT) $< -o $@
 
 clean:
-	rm *.o
+	-$(RM) *.o
