@@ -1,3 +1,6 @@
 .hg_archival.txt
 emodes
 hypermodes
+*.o
+*.mod
+*.a
