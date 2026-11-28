@@ -51,7 +51,7 @@ program emodes
   ! input parameters
   namelist /input/ell1,ell2,ell3,t1,t2,t3,N,lam0,lam1,dlam1,dlam2,nb1,ouf, &
     nsig,bisec,nbi,sig0,ouf2,nr,rtol,atol,dl,task,tans, &
-    ouf3,Lp, ouf4, dl
+    ouf3,Lp, ouf4
 
 #if MPI==1
   call MPI_INIT(ierr)
