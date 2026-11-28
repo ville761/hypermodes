@@ -732,7 +732,7 @@ subroutine writeevec(lam,sig0,nsig,nouf)
     ! Here the eigenvector coefficients are for non-normalized
     ! eigenfunctions. 
     use linalg, only : qr0,rlinsolve, rsvddcmp
-    use basis, only : fz
+    use basis, only : fz_both
     use util, only : sort
     implicit none
 
@@ -913,7 +913,7 @@ subroutine writeerror(lam,sig0,nsig,nouf,fm2)
     ! write the theoretical error(s) corresponding to eigenvalue lam into a file    
 
     use linalg, only : qr0,rlinsolve, norm, rsvddcmp
-    use basis, only : fz
+    use basis, only : fz_both
     implicit none
     !format string for the best output
     character(len=100),intent(in) :: fm2
@@ -979,7 +979,7 @@ subroutine writeerror(lam,sig0,nsig,nouf,fm2)
   subroutine plot(lam,nsig,nouf,dl_,sig0)
     ! plot the eigenfunction corresponding to eigenvalue lam into a file
     use linalg, only : qr0, rlinsolve, rsvddcmp
-    use basis, only : fz
+    use basis, only : fz_both
     use fermi, only : fermi2rect
     use util, only : sort
     implicit none
@@ -1154,8 +1154,7 @@ subroutine writeerror(lam,sig0,nsig,nouf,fm2)
     allocate(eigf_r(nin,isig),eigf_l(nin,isig))
 
     ! evaluate the basis functions at the grid points which are inside the polygon
-    call fz(0,ell1,lam,N,rgrid(1:nin),tgrid(1:nin),rtol,atol,f_r(:,1:nm/2),dfr_r(:,1:nm/2),dft_r(:,1:nm/2))
-    call fz(1,ell1,lam,N,rgrid(1:nin),tgrid(1:nin),rtol,atol,f_r(:,nm/2+1:nm),dfr_r(:,nm/2+1:nm),dft_r(:,nm/2+1:nm))
+    call fz_both(ell1,lam,N,rgrid(1:nin),tgrid(1:nin),rtol,atol,f_r,dfr_r,dft_r)
 
     ! apply the first twisting parameter to get the corresponding values
     ! on the left-hand side
@@ -1346,7 +1345,7 @@ subroutine setgrid()
     ! this also keeps track of the symplectic relation on the boundary data space
     ! hidden in the structure of the matrix B
 
-    use basis, only : fz
+    use basis, only : fz_both
     use util, only : fderiv
     real(WP), intent(in) :: lam
     integer :: ib,im,irow,m,nall,symplcounter
@@ -1382,8 +1381,7 @@ subroutine setgrid()
     ! calculate both the symmetric and antisymmetric basis functions on
     ! all the points
 
-    call fz(0,ell1,lam,N,r,t,rtol,atol,f(:,1:nm/2),dfr(:,1:nm/2),dft(:,1:nm/2))
-    call fz(1,ell1,lam,N,r,t,rtol,atol,f(:,nm/2+1:nm),dfr(:,nm/2+1:nm),dft(:,nm/2+1:nm))
+    call fz_both(ell1,lam,N,r,t,rtol,atol,f,dfr,dft)
 
     ! retrieve the individual arrays
     f_r   = f(1:nb,:)

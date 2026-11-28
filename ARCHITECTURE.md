@@ -89,7 +89,7 @@ where $\partial_\lambda$ is approximated by forward finite differences with $\De
 ### 3.1 Replace `DLSODA` in $r$-Coordinates with a Schrödinger-Form / Special-Function Solver
 Changing to geodesic distance $\rho = \operatorname{arsinh}(r)$ and substituting $G(\rho) = \sqrt{\cosh \rho}\,F(\rho)$ eliminates the $(1+r^2)$ factor and first-derivative term:
 
-$$G''(\rho) + \left( \lambda - \frac{1}{4} - \frac{\mu^2 - 1/4}{\cosh^2 \rho} \right) G(\rho) = 0, \qquad \mu = \frac{2\pi m}{\ell_1}.$$
+$$G''(\rho) + \left( \lambda - \frac{1}{4} - \frac{\mu^2 + 1/4}{\cosh^2 \rho} \right) G(\rho) = 0, \qquad \mu = \frac{2\pi m}{\ell_1}.$$
 
 - **Chebyshev / Piecewise Spectral Collocation**: On $[0, \rho_{\max}]$, this smooth, linear, non-stiff ODE can be solved with a Chebyshev spectral solver or high-order explicit integrator (e.g., DOP853 / Magnus), avoiding `DLSODA`'s Jacobian and stiff/non-stiff switching overhead. Evaluating at arbitrary boundary and grid points then becomes an $O(1)$ Clenshaw evaluation without sorting points or restarting the ODE solver.
 - **High-$\lambda$ regime ($\lambda > 2000$)**: Using the phase-function method (Bremer) or hypergeometric ${}_2F_1$ / conical Legendre series in $u = \tanh^2\rho \in [0, 1)$ plus uniform asymptotics removes the breakdown noted in [README.md](README.md#L27).

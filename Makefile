@@ -23,8 +23,8 @@ ODEPACK_CLEAN = $(ODEPACK)
 endif
 TEST_TARGET	= test$(EXEEXT)
 
-all:	$(OBJS) $(ODEPACK)
-	$(FC) $(LDFLAGS) -o $(TARGET) $(OBJS) $(ODEPACK) $(LIBS)
+all:	$(OBJS)
+	$(FC) $(LDFLAGS) -o $(TARGET) $(OBJS) $(LIBS)
 
 test:   $(OBJT) $(ODEPACK)
 	$(FC) $(LDFLAGS) -o $(TEST_TARGET) $(OBJT) $(ODEPACK) $(LIBS)
