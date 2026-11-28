@@ -1,5 +1,4 @@
 FC	= g95
-F77	= g95
 # compiler options for optimizing
 #OPT	= -funroll-all-loops -O3
 # for debugging

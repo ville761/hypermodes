@@ -32,8 +32,6 @@ The input is given in terms of the MW-Fenchel Nielsen parameters of the surface.
 
 The research and parts of the code of this program was funded by the Leverhulme grant F/00 261/Z.
 
-We are grateful to the developers of `odepack` as this progam makes use of it. As a matter of convenience the source code is contained in this distribution.
-
 ## Usage
 
 The program `hypermodes` reads the input file `input.dat`. This file defines a Fortran namelist 'input' and has the following structure:
@@ -65,8 +63,8 @@ nr = number of internal points for interior normalization (important only for er
 sig0 = minimal value for the singular value to trigger eigenvalue search (usually around 0.1, but depends on the interval),
 tans = true or false (use tangential derivatives in the method, normally true is better for searching) ,
 dl  = grid length for task 5
-rtol= relative tolerance to be used in DLSODA (10E-14 for good accuracy),
-atol= absolute tolerance to be used in DLSODA (10E-14 for good accuracy)
+rtol= relative tolerance to be used in the radial ODE solver (10E-14 for good accuracy),
+atol= absolute tolerance to be used in the radial ODE solver (10E-14 for good accuracy)
 /
 ```
 
@@ -136,7 +134,7 @@ where `value_k` is the m-th Fourier coefficient of the k-th eigenfunction with t
 
 Will read the input file `eig.000`. It assumed that the eigenvalues given have an accuracy of order roughly `dlam1` from the input file.
 
-And will produce the file `eig2.000` after refining the eigenvalues in `eig`. This is used after increasing N to obtain higher accuracy after a rough search with small N and maybe lower precision in DLSODA.
+And will produce the file `eig2.000` after refining the eigenvalues in `eig`. This is used after increasing N to obtain higher accuracy after a rough search with small N and maybe lower precision in the radial ODE solver.
 
 ### task=4
 

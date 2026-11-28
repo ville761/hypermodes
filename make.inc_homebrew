@@ -1,6 +1,5 @@
 #PATH of the gfortran executable
 FC	= gfortran
-F77	= gfortran
 # compiler options for optimizing
 OPT	= -funroll-all-loops -O2 -ffree-line-length-none -DMPI=0
 #OPT2	= -funroll-all-loops -O2
@@ -8,7 +7,6 @@ OPT	= -funroll-all-loops -O2 -ffree-line-length-none -DMPI=0
 #OPT	= -O0 -g -pg -ffree-line-length-none
 # for profiling
 #OPT	= -funroll-all-loops -O2 -pg
-F77OPT	= -ffixed-form -std=legacy -fallow-argument-mismatch $(OPT)
 #
 #  The archiver and the flag(s) to use when building archive (library)
 #  If you system has no ranlib, set RANLIB = echo.

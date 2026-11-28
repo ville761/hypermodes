@@ -14,23 +14,13 @@ OBJS	=  params.o util.o basis.o surface.o main.o fermi.o $(LINALG_OBJ) tasks.o
 # quad precision version
 #OBJS	=  params.o util.o basis.o surface.o main.o fermi.o linalg_nolapack.o tasks.o
 OBJT	=  params.o util.o fermi.o $(LINALG_OBJ) test.o
-
-ODEPACK	= ./ODEPACK/odepack.a
-ifeq ($(OS),Windows_NT)
-ODEPACK_CLEAN = ODEPACK\odepack.a
-else
-ODEPACK_CLEAN = $(ODEPACK)
-endif
 TEST_TARGET	= test$(EXEEXT)
 
 all:	$(OBJS)
 	$(FC) $(LDFLAGS) -o $(TARGET) $(OBJS) $(LIBS)
 
-test:   $(OBJT) $(ODEPACK)
-	$(FC) $(LDFLAGS) -o $(TEST_TARGET) $(OBJT) $(ODEPACK) $(LIBS)
-
-$(ODEPACK):
-	$(MAKE) -C ODEPACK/src
+test:   $(OBJT)
+	$(FC) $(LDFLAGS) -o $(TEST_TARGET) $(OBJT) $(LIBS)
 
 %.o:	%.f90
 	$(FC) -c $(OPT) $(MODS) $< -o $@
@@ -40,8 +30,6 @@ $(ODEPACK):
 
 clean:
 	-$(RM) *.o *.mod
-	$(MAKE) -C ODEPACK/src clean
-	-$(RM) $(ODEPACK_CLEAN)
 
 basis.o: params.o util.o
 fermi.o: params.o $(LINALG_OBJ)

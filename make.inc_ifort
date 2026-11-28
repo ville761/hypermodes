@@ -9,7 +9,6 @@ OPT	= -funroll-all-loops -O3
 #OPT	= -O2 -fp-stack-check -fpe0 -double-size 128 -DMPI=1 -i4
 # for debugging
 #OPT	= -O0 -g -i4 -automatic -ftrapuv -double-size 128 -DMPI=0
-F77OPT	= -fixed $(OPT)
 #
 #  The archiver and the flag(s) to use when building archive (library)
 #  If you system has no ranlib, set RANLIB = echo.
