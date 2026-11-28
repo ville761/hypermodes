@@ -698,27 +698,18 @@ module surface
   subroutine getrelsingval(lam,sig)
     ! Calculate the subspace angle sigs(1) and the following singular
     ! values, if requested.
-    use linalg, only : qr0, svdlist
+    use linalg, only : subspace_svd
     implicit none
     real(WP), intent(in) :: lam
     real(WP), dimension(:), intent(out) :: sig
-    !if bundle valued we need complex matrices. For the moment real is enough
-    !complex(WP), dimension(:,:), allocatable :: Qmat,Rmat,ABmat
-    real(WP), dimension(:,:), allocatable :: Qmat,Rmat,ABmat
     real(WP), dimension(:), allocatable :: sigs
     integer :: ns ! the number of singular values to be returned
-    integer :: n12,n22,i,j
+    integer :: n22
     call getAB(lam)
-    n12 = size(Amatr,1)
     n22 = size(Amatr,2)
-    allocate(sigs(n22))
     ns = min(size(sig),n22)
-    allocate(ABmat(3*n1,n2),Qmat(3*n1,n2),Rmat(n2,n2))
-    ABmat(1:n1,:) = Amatr
-    ABmat(n1+1:3*n1,:) = Bmatr
-    call qr0(ABmat,Qmat,Rmat)
-    call svdlist(Qmat(1:n1,:),sigs,ns)      
-    deallocate(ABmat,Qmat,Rmat)
+    allocate(sigs(ns))
+    call subspace_svd(Amatr,Bmatr,sigs,ns)
     sig = -1.0_wp
     sig(1:ns) = sigs(1:ns)
     deallocate(sigs)
@@ -731,7 +722,7 @@ subroutine writeevec(lam,sig0,nsig,nouf)
     ! the eigenvalue is assumed.
     ! Here the eigenvector coefficients are for non-normalized
     ! eigenfunctions. 
-    use linalg, only : qr0,rlinsolve, rsvddcmp
+    use linalg, only : subspace_svd, rlinsolve, rsvddcmp
     use basis, only : fz_both
     use util, only : sort
     implicit none
@@ -745,8 +736,8 @@ subroutine writeevec(lam,sig0,nsig,nouf)
 
     real(WP) :: err1, deltalam
     real(WP) :: symplform, normconst
-    real(WP), dimension(:,:), allocatable :: Qmat,Rmat,ABMat
-    real(WP), dimension(:,:), allocatable :: u,v,w,sw1,sw2, tildew
+    real(WP), dimension(:,:), allocatable :: Rmat
+    real(WP), dimension(:,:), allocatable :: v,w,sw1,sw2, tildew
     complex(WP), dimension(:,:), allocatable :: cmplxw
     real(WP), dimension(:,:), allocatable :: esu, esv
     real(WP), dimension(:), allocatable :: esigs, wreal
@@ -776,23 +767,17 @@ subroutine writeevec(lam,sig0,nsig,nouf)
     n22 = size(Amat,2)
     nb11 = size(Bmat,1)
     allocate(s(ns))
-    allocate(u(n12,ns))
     allocate(v(n22,ns))
     allocate(sw1(nb11,nsig))
     allocate(sw2(nb11,nsig))
-    allocate(ABmat(3*n12,n22),Qmat(3*n12,n22),Rmat(n22,n22))
-    ABmat(1:n12,:) = Amatr
-    ABmat(n12+1:3*n12,:) = Bmatr
-    call qr0(ABmat,Qmat,Rmat)
-
-    !do the svd now!
-    call rsvddcmp(Qmat(1:n12,:),s,v)
+    allocate(Rmat(n22,n22))
+    call subspace_svd(Amatr,Bmatr,s,ns,v,Rmat)
     
     !Now proceed solving!
     do j = 1,nsig
         call rlinsolve(Rmat,v(:,j),w(:,j))
     end do
-   deallocate(ABmat,Qmat,Rmat)
+   deallocate(Rmat)
 
    
     ! time to count how many eigenvalue we have
@@ -902,7 +887,7 @@ subroutine writeevec(lam,sig0,nsig,nouf)
     end if
 
     
-    deallocate(s,u,v,w,cmplxw,sw1,sw2)
+    deallocate(s,v,w,cmplxw,sw1,sw2)
     return
   end subroutine writeevec
 
@@ -912,7 +897,7 @@ subroutine writeerror(lam,sig0,nsig,nouf,fm2)
     
     ! write the theoretical error(s) corresponding to eigenvalue lam into a file    
 
-    use linalg, only : qr0,rlinsolve, norm, rsvddcmp
+    use linalg, only : subspace_svd, rlinsolve, norm
     use basis, only : fz_both
     implicit none
     !format string for the best output
@@ -923,9 +908,7 @@ subroutine writeerror(lam,sig0,nsig,nouf,fm2)
     integer, intent(in) :: nouf ! output channel number
 
     real(WP) :: err1
-    !complex(WP), dimension(:,:), allocatable :: Qmat,Rmat,ABMat
-    real(WP), dimension(:,:), allocatable :: Qmat,Rmat,ABMat
-    !complex(WP), dimension(:,:), allocatable :: u,v,w
+    real(WP), dimension(:,:), allocatable :: Rmat
     real(WP), dimension(:,:), allocatable :: v,w
     real(WP), dimension(:), allocatable :: error
     real(WP), dimension(:), allocatable :: s
@@ -950,13 +933,8 @@ subroutine writeerror(lam,sig0,nsig,nouf,fm2)
     n22 = size(Amat,2)
     allocate(s(ns))
     allocate(v(n22,ns))
-    allocate(ABmat(3*n12,n22),Qmat(3*n12,n22),Rmat(n22,n22))
-    ABmat(1:n12,:) = Amatr
-    ABmat(n12+1:3*n12,:) = Bmatr
-    call qr0(ABmat,Qmat,Rmat)
-
-    !do the svd now!
-    call rsvddcmp(Qmat(1:n12,:),s,v)
+    allocate(Rmat(n22,n22))
+    call subspace_svd(Amatr,Bmatr,s,ns,v,Rmat)
     
     !Now proceed solving and compute the error from the singular vectors!
     do j = 1,nsig
@@ -964,7 +942,7 @@ subroutine writeerror(lam,sig0,nsig,nouf,fm2)
         error(j) = 5*( 33 / ( LL ** 2) + 6 / LL + 1)*norm(MATMUL(Amatr,w(:,j)))/norm(w(:,j))
     end do
 
-    deallocate(ABmat,Qmat,Rmat)
+    deallocate(Rmat)
 
     ! check whether the output is to be formatted or unformatted
     inquire(nouf,form=muoto)
@@ -978,7 +956,7 @@ subroutine writeerror(lam,sig0,nsig,nouf,fm2)
 
   subroutine plot(lam,nsig,nouf,dl_,sig0)
     ! plot the eigenfunction corresponding to eigenvalue lam into a file
-    use linalg, only : qr0, rlinsolve, rsvddcmp
+    use linalg, only : subspace_svd, rlinsolve, rsvddcmp
     use basis, only : fz_both
     use fermi, only : fermi2rect
     use util, only : sort
@@ -1002,7 +980,7 @@ subroutine writeerror(lam,sig0,nsig,nouf,fm2)
 	
     real(WP) :: deltalam
     real(WP) :: symplform, normconst
-    real(WP), dimension(:,:), allocatable :: Qmat,Rmat,ABMat
+    real(WP), dimension(:,:), allocatable :: Rmat
     real(WP), dimension(:,:), allocatable :: sw1,sw2,w, tildew
     real(WP), dimension(:,:), allocatable :: esu, esv
     real(WP), dimension(:), allocatable :: esigs
@@ -1026,19 +1004,14 @@ subroutine writeerror(lam,sig0,nsig,nouf,fm2)
     allocate(v(n22,ns))
     allocate(sw1(nb11,nsig))
     allocate(sw2(nb11,nsig))
-    allocate(ABmat(3*n12,n22),Qmat(3*n12,n22),Rmat(n22,n22))
-    ABmat(1:n12,:) = Amatr
-    ABmat(n12+1:3*n12,:) = Bmatr
-    call qr0(ABmat,Qmat,Rmat)
-
-    !do the svd now!
-    call rsvddcmp(Qmat(1:n12,:),s,v)
+    allocate(Rmat(n22,n22))
+    call subspace_svd(Amatr,Bmatr,s,ns,v,Rmat)
     
     !Now proceed solving!
     do j = 1,nsig
         call rlinsolve(Rmat,v(:,j),w(:,j))
     end do
-   deallocate(ABmat,Qmat,Rmat)
+   deallocate(Rmat)
 
   ! time to count how many eigenvalue we have
     isig =0

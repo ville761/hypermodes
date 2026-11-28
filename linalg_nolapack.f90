@@ -48,7 +48,7 @@ module linalg
   end interface
 
   private
-  public :: norm, qr0, rsvddcmp, dagger, rlinsolve, idmat, &
+  public :: norm, qr0, qr_r, subspace_svd, rsvddcmp, dagger, rlinsolve, idmat, &
             svdlist, colpivot, permute, invpermute, normalize, proj, &
             gramschmidt, diag, inv3x3, evtri, &
             bidiag, eigval, svddcmp, eigval2, inv2x2
@@ -275,6 +275,49 @@ module linalg
     R = matmul(transpose(Q),A)
     return
   end subroutine qr0r
+
+  subroutine qr_r(A, R)
+    ! Compute upper-triangular R factor of A = Q * R
+    real(WP), dimension(:,:), intent(in) :: A
+    real(WP), dimension(:,:), intent(out) :: R
+    real(WP), dimension(:,:), allocatable :: Q
+    allocate(Q(size(A,1), size(A,2)))
+    call qr0r(A, Q, R)
+    deallocate(Q)
+    return
+  end subroutine qr_r
+
+  subroutine subspace_svd(A, B, s, ns, v, Rmat)
+    ! Fallback implementation matching linalg::subspace_svd for non-LAPACK builds
+    real(WP), dimension(:,:), intent(in) :: A, B
+    real(WP), dimension(:), intent(out) :: s
+    integer, intent(in) :: ns
+    real(WP), dimension(:,:), intent(out), optional :: v, Rmat
+    integer :: m1, m2, n, nb
+    real(WP), dimension(:,:), allocatable :: ABmat, Qmat, Rtmp, v_full
+    real(WP), dimension(:), allocatable :: s_full
+
+    m1 = size(A, 1)
+    m2 = size(B, 1)
+    n  = size(A, 2)
+    nb = min(m1, n)
+    allocate(ABmat(m1+m2, n), Qmat(m1+m2, n), Rtmp(n, n))
+    ABmat(1:m1, :) = A
+    ABmat(m1+1:m1+m2, :) = B
+    call qr0r(ABmat, Qmat, Rtmp)
+    if(present(Rmat)) Rmat = Rtmp
+    if(present(v)) then
+      allocate(s_full(nb), v_full(n, nb))
+      call rsvddcmpr(Qmat(1:m1, :), s_full, v_full)
+      s(1:ns) = s_full(1:ns)
+      v(1:n, 1:ns) = v_full(1:n, 1:ns)
+      deallocate(s_full, v_full)
+    else
+      call svdlistr(Qmat(1:m1, :), s, ns)
+    end if
+    deallocate(ABmat, Qmat, Rtmp)
+    return
+  end subroutine subspace_svd
 
  function inv2x2(A) result(B)
     ! calculate B = A^-1, where A is a real 2x2 matrix

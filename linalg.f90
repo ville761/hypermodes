@@ -44,12 +44,56 @@ module linalg
   end interface
 
   private
-  public :: norm, qr0, dagger, idmat, svdlist, &
+  public :: norm, qr0, qr_r, subspace_svd, dagger, idmat, svdlist, &
             colpivot, permute, invpermute, normalize, svddcmp, proj, proj2, &
             gramschmidt, eigval, diag, invmul, inv3x3, eigval2, rlinsolve, &
             pseudoinverse,inv2x2, rsvddcmp
- 
+
+  ! Reusable LAPACK scratch buffers (grown on demand across calls)
+  real(WP), dimension(:), allocatable, private :: ws_work, ws_tau, ws_sig
+  integer(LAPACK_INT), dimension(:), allocatable, private :: ws_iwork
+  real(WP), dimension(:,:), allocatable, private :: ws_a, ws_b, ws_rst, ws_u2, ws_vt
+
   contains
+
+  subroutine ensure_rvec(vec, n)
+    real(WP), dimension(:), allocatable, intent(inout) :: vec
+    integer(LAPACK_INT), intent(in) :: n
+    if(.not. allocated(vec)) then
+      allocate(vec(n))
+    else if(size(vec) < n) then
+      deallocate(vec)
+      allocate(vec(n))
+    end if
+  end subroutine ensure_rvec
+
+  subroutine ensure_ivec(vec, n)
+    integer(LAPACK_INT), dimension(:), allocatable, intent(inout) :: vec
+    integer(LAPACK_INT), intent(in) :: n
+    if(.not. allocated(vec)) then
+      allocate(vec(n))
+    else if(size(vec) < n) then
+      deallocate(vec)
+      allocate(vec(n))
+    end if
+  end subroutine ensure_ivec
+
+  subroutine ensure_rmat(mat, m, n)
+    real(WP), dimension(:,:), allocatable, intent(inout) :: mat
+    integer(LAPACK_INT), intent(in) :: m, n
+    integer(LAPACK_INT) :: lda
+    if(mod(m, 16_LAPACK_INT) == 0_LAPACK_INT) then
+      lda = m
+    else
+      lda = (m/16_LAPACK_INT + 1_LAPACK_INT)*16_LAPACK_INT
+    end if
+    if(.not. allocated(mat)) then
+      allocate(mat(lda, n))
+    else if(size(mat, 1) < lda .or. size(mat, 2) < n) then
+      deallocate(mat)
+      allocate(mat(lda, n))
+    end if
+  end subroutine ensure_rmat
 
   subroutine normalize(v)
     ! normalize a vector
@@ -202,6 +246,241 @@ module linalg
     deallocate(A2,tau,work)
     return
   end subroutine qr0rr
+
+  subroutine qr_r(A, R)
+    ! Compute only the upper-triangular R factor of A = Q * R (without forming Q)
+    real(WP), dimension(:,:), intent(in) :: A
+    real(WP), dimension(:,:), intent(out) :: R
+    integer(LAPACK_INT) :: m, n, info, lwork, lda
+    real(WP) :: wq(1)
+    integer :: j
+    external :: DGEQRF
+
+    m = size(A, 1)
+    n = size(A, 2)
+    if(m < n) then
+      write(*,*) 'Error in qr_r: n cannot be larger than m here.'
+      stop
+    end if
+    if(size(R, 1) /= n .or. size(R, 2) /= n) then
+      write(*,*) 'Error in qr_r: Dimension mismatch in R.'
+      stop
+    end if
+
+    call ensure_rmat(ws_a, m, n)
+    call ensure_rvec(ws_tau, n)
+    lda = int(size(ws_a, 1), LAPACK_INT)
+    ws_a(1:m, 1:n) = A
+
+    lwork = -1_LAPACK_INT
+    call DGEQRF(m, n, ws_a, lda, ws_tau, wq, lwork, info)
+    if(info < 0) then
+      write(*,*) 'Error 1 in qr_r: DGEQRF returned info = ', info
+      stop
+    end if
+    lwork = nint(wq(1), LAPACK_INT)
+    call ensure_rvec(ws_work, lwork)
+    call DGEQRF(m, n, ws_a, lda, ws_tau, ws_work, lwork, info)
+    if(info < 0) then
+      write(*,*) 'Error 2 in qr_r: DGEQRF returned info = ', info
+      stop
+    end if
+
+    do j = 1, int(n)
+      R(1:j, j) = ws_a(1:j, j)
+      if(j < int(n)) R(j+1:int(n), j) = zero
+    end do
+    return
+  end subroutine qr_r
+
+  subroutine subspace_svd(A, B, s, ns, v, Rmat)
+    ! Compute the smallest ns singular values s(1:ns) (ascending) and optionally
+    ! right singular vectors v(:,1:ns) of Q(1:m1,:), where [A; B] = Q * Rmat.
+    ! When m1 >= n and m2 >= n, reduces A and B via R-factors alone (skipping
+    ! the (m1+m2)x n DORGQR) and runs DGESDD on an n x n matrix.
+    real(WP), dimension(:,:), intent(in) :: A, B
+    real(WP), dimension(:), intent(out) :: s
+    integer, intent(in) :: ns
+    real(WP), dimension(:,:), intent(out), optional :: v, Rmat
+
+    integer(LAPACK_INT) :: m1, m2, n, m3, mtot, nb, info, lwork, lq
+    integer(LAPACK_INT) :: lda_a, lda_b, lda_st, ldu, ldvt
+    real(WP) :: wq(1)
+    integer :: i, j, nb_int
+    character(len=1) :: jobz
+    external :: DGEQRF, DORGQR, DGESDD
+
+    m1 = size(A, 1)
+    m2 = size(B, 1)
+    n  = size(A, 2)
+    if(size(B, 2) /= n) then
+      write(*,*) 'Error in subspace_svd: Column mismatch between A and B.'
+      stop
+    end if
+    if(m1 + m2 < n) then
+      write(*,*) 'Error in subspace_svd: m1 + m2 < n.'
+      stop
+    end if
+    nb = min(m1, n)
+    nb_int = int(nb)
+    if(ns < 1 .or. ns > nb_int .or. size(s) < ns) then
+      write(*,*) 'Error in subspace_svd: Invalid ns or s too small.'
+      stop
+    end if
+    if(present(v)) then
+      if(size(v, 1) < int(n) .or. size(v, 2) < ns) then
+        write(*,*) 'Error in subspace_svd: Dimension mismatch in v.'
+        stop
+      end if
+      jobz = 'S'
+    else
+      jobz = 'N'
+    end if
+    if(present(Rmat)) then
+      if(size(Rmat, 1) /= int(n) .or. size(Rmat, 2) /= int(n)) then
+        write(*,*) 'Error in subspace_svd: Dimension mismatch in Rmat.'
+        stop
+      end if
+    end if
+
+    call ensure_rvec(ws_tau, n)
+    call ensure_rvec(ws_sig, nb)
+    call ensure_ivec(ws_iwork, 8_LAPACK_INT * nb)
+
+    if(jobz == 'S') then
+      call ensure_rmat(ws_u2, max(1_LAPACK_INT, merge(n, m1, m1 >= n .and. m2 >= n)), nb)
+      call ensure_rmat(ws_vt, nb, n)
+      ldu  = int(size(ws_u2, 1), LAPACK_INT)
+      ldvt = int(size(ws_vt, 1), LAPACK_INT)
+    else
+      call ensure_rmat(ws_u2, 1_LAPACK_INT, 1_LAPACK_INT)
+      call ensure_rmat(ws_vt, 1_LAPACK_INT, 1_LAPACK_INT)
+      ldu  = 1_LAPACK_INT
+      ldvt = 1_LAPACK_INT
+    end if
+
+    if(m1 >= n .and. m2 >= n) then
+      m3 = 2_LAPACK_INT * n
+      call ensure_rmat(ws_a, m1, n)
+      call ensure_rmat(ws_b, m2, n)
+      call ensure_rmat(ws_rst, m3, n)
+      lda_a  = int(size(ws_a, 1), LAPACK_INT)
+      lda_b  = int(size(ws_b, 1), LAPACK_INT)
+      lda_st = int(size(ws_rst, 1), LAPACK_INT)
+
+      lwork = -1_LAPACK_INT
+      call DGEQRF(m1, n, ws_a, lda_a, ws_tau, wq, lwork, info)
+      lq = nint(wq(1), LAPACK_INT)
+      call DGEQRF(m2, n, ws_b, lda_b, ws_tau, wq, lwork, info)
+      lq = max(lq, nint(wq(1), LAPACK_INT))
+      call DGEQRF(m3, n, ws_rst, lda_st, ws_tau, wq, lwork, info)
+      lq = max(lq, nint(wq(1), LAPACK_INT))
+      call DORGQR(m3, n, n, ws_rst, lda_st, ws_tau, wq, lwork, info)
+      lq = max(lq, nint(wq(1), LAPACK_INT))
+      call DGESDD(jobz, n, n, ws_rst, lda_st, ws_sig, ws_u2, ldu, ws_vt, ldvt, &
+                  wq, lwork, ws_iwork, info)
+      lq = max(lq, nint(wq(1), LAPACK_INT))
+      call ensure_rvec(ws_work, lq)
+
+      ws_a(1:m1, 1:n) = A
+      call DGEQRF(m1, n, ws_a, lda_a, ws_tau, ws_work, lq, info)
+      if(info /= 0) then
+        write(*,*) 'Error in subspace_svd (DGEQRF A): info = ', info
+        stop
+      end if
+
+      ws_b(1:m2, 1:n) = B
+      call DGEQRF(m2, n, ws_b, lda_b, ws_tau, ws_work, lq, info)
+      if(info /= 0) then
+        write(*,*) 'Error in subspace_svd (DGEQRF B): info = ', info
+        stop
+      end if
+
+      ws_rst(1:m3, 1:n) = zero
+      do j = 1, int(n)
+        ws_rst(1:j, j) = ws_a(1:j, j)
+        ws_rst(int(n)+1:int(n)+j, j) = ws_b(1:j, j)
+      end do
+
+      call DGEQRF(m3, n, ws_rst, lda_st, ws_tau, ws_work, lq, info)
+      if(info /= 0) then
+        write(*,*) 'Error in subspace_svd (DGEQRF Rst): info = ', info
+        stop
+      end if
+
+      if(present(Rmat)) then
+        do j = 1, int(n)
+          Rmat(1:j, j) = ws_rst(1:j, j)
+          if(j < int(n)) Rmat(j+1:int(n), j) = zero
+        end do
+      end if
+
+      call DORGQR(m3, n, n, ws_rst, lda_st, ws_tau, ws_work, lq, info)
+      if(info /= 0) then
+        write(*,*) 'Error in subspace_svd (DORGQR Rst): info = ', info
+        stop
+      end if
+
+      call DGESDD(jobz, n, n, ws_rst, lda_st, ws_sig, ws_u2, ldu, ws_vt, ldvt, &
+                  ws_work, lq, ws_iwork, info)
+      if(info /= 0) then
+        write(*,*) 'Error in subspace_svd (DGESDD): info = ', info
+        stop
+      end if
+    else
+      mtot = m1 + m2
+      call ensure_rmat(ws_rst, mtot, n)
+      lda_st = int(size(ws_rst, 1), LAPACK_INT)
+
+      lwork = -1_LAPACK_INT
+      call DGEQRF(mtot, n, ws_rst, lda_st, ws_tau, wq, lwork, info)
+      lq = nint(wq(1), LAPACK_INT)
+      call DORGQR(mtot, n, n, ws_rst, lda_st, ws_tau, wq, lwork, info)
+      lq = max(lq, nint(wq(1), LAPACK_INT))
+      call DGESDD(jobz, m1, n, ws_rst, lda_st, ws_sig, ws_u2, ldu, ws_vt, ldvt, &
+                  wq, lwork, ws_iwork, info)
+      lq = max(lq, nint(wq(1), LAPACK_INT))
+      call ensure_rvec(ws_work, lq)
+
+      ws_rst(1:m1, 1:n) = A
+      ws_rst(m1+1:mtot, 1:n) = B
+      call DGEQRF(mtot, n, ws_rst, lda_st, ws_tau, ws_work, lq, info)
+      if(info /= 0) then
+        write(*,*) 'Error in subspace_svd (fallback DGEQRF): info = ', info
+        stop
+      end if
+
+      if(present(Rmat)) then
+        do j = 1, int(n)
+          Rmat(1:j, j) = ws_rst(1:j, j)
+          if(j < int(n)) Rmat(j+1:int(n), j) = zero
+        end do
+      end if
+
+      call DORGQR(mtot, n, n, ws_rst, lda_st, ws_tau, ws_work, lq, info)
+      if(info /= 0) then
+        write(*,*) 'Error in subspace_svd (fallback DORGQR): info = ', info
+        stop
+      end if
+
+      call DGESDD(jobz, m1, n, ws_rst, lda_st, ws_sig, ws_u2, ldu, ws_vt, ldvt, &
+                  ws_work, lq, ws_iwork, info)
+      if(info /= 0) then
+        write(*,*) 'Error in subspace_svd (fallback DGESDD): info = ', info
+        stop
+      end if
+    end if
+
+    do i = 1, ns
+      s(i) = ws_sig(nb_int - i + 1)
+    end do
+    if(present(v)) then
+      do i = 1, ns
+        v(1:int(n), i) = ws_vt(nb_int - i + 1, 1:int(n))
+      end do
+    end if
+    return
+  end subroutine subspace_svd
 
   subroutine qr0c(A,Q,R)
     ! economy size QR decomposition of matrix A
@@ -489,76 +768,53 @@ subroutine rsvddcmpc(A,s,v)
     real(WP), dimension(:), intent(out) :: s
     real(WP), dimension(:,:), intent(out) :: v
 
-    integer :: nb,i
-    integer(LAPACK_INT) :: m,n,lda,ldu,ldvt,info,lwork
-    real(WP), dimension(:), allocatable :: work
-    real(WP), dimension(:), allocatable :: sig
-    real(WP), dimension(:,:), allocatable :: A2,u2,vt
-    integer, dimension(:), allocatable :: ix
-    ! LAPACK routine
-    external :: DGESVD
+    integer :: nb_int, i
+    integer(LAPACK_INT) :: m, n, nb, lda, ldu, ldvt, info, lwork
+    real(WP) :: wq(1)
+    external :: DGESDD
 
     m = size(A,1)
     n = size(A,2)
     nb = min(m,n)
+    nb_int = int(nb)
     info = 0
-    
-    if(size(v,1) /= n .or. size(v,2) /= nb) then
+
+    if(size(v,1) /= int(n) .or. size(v,2) /= nb_int) then
       write(*,*) 'Error in svd: Wrong dimensions of v.'
       stop
     end if
-    if(size(s) /= nb) then
+    if(size(s) /= nb_int) then
       write(*,*) 'Error in svd: Wrong dimension of s.'
       stop
     end if
 
-    ! lda should be >= m. It's worthwhile to choose it to be a multiple
-    ! of 16, since this improves numerical stability
-    if(mod(m,16) == 0) then
-      lda = m
-    else
-      lda = (m/16+1)*16
-    end if
-    allocate(A2(lda,n))
-    A2(1:m,1:n) = A
-    if (lda>m) then
-     A2(m+1:lda,1:n) = zero
-    end if
+    call ensure_rmat(ws_a, m, n)
+    call ensure_rmat(ws_u2, m, nb)
+    call ensure_rmat(ws_vt, nb, n)
+    call ensure_rvec(ws_sig, nb)
+    call ensure_ivec(ws_iwork, 8_LAPACK_INT * nb)
 
-    ! ldu is unused when JOBU = 'N'
-    ldu = 1
-    allocate(u2(1,1))
+    lda  = int(size(ws_a, 1), LAPACK_INT)
+    ldu  = int(size(ws_u2, 1), LAPACK_INT)
+    ldvt = int(size(ws_vt, 1), LAPACK_INT)
+    ws_a(1:m, 1:n) = A
 
-    ! lda should be >= n. It's worthwhile to choose it to be a multiple of 16
-    if(mod(n,16) == 0) then
-      ldvt = n
-    else
-      ldvt = (n/16+1)*16
-    end if
-    allocate(vt(ldvt,n))
-    allocate(sig(nb),ix(nb))
-
-    ! determine the optimal size of the work array
-    allocate(work(1))
-    lwork = -1
-    call DGESVD('N','S',m,n,A2,lda,sig,u2,ldu,vt,ldvt,work,lwork,info)
-    lwork = nint(real(work(1)))
-    deallocate(work)
-    allocate(work(lwork))
-    ! calculate the decomposition
-    call DGESVD('N','S',m,n,A2,lda,sig,u2,ldu,vt,ldvt,work,lwork,info)
+    lwork = -1_LAPACK_INT
+    call DGESDD('S', m, n, ws_a, lda, ws_sig, ws_u2, ldu, ws_vt, ldvt, &
+                wq, lwork, ws_iwork, info)
+    lwork = nint(wq(1), LAPACK_INT)
+    call ensure_rvec(ws_work, lwork)
+    call DGESDD('S', m, n, ws_a, lda, ws_sig, ws_u2, ldu, ws_vt, ldvt, &
+                ws_work, lwork, ws_iwork, info)
     if(info /= 0) then
-      write(*,*) 'Error in svd. DGESVD returns info = ',info
+      write(*,*) 'Error in rsvddcmpr. DGESDD returns info = ',info
       stop
     end if
 
-    ! output
-    call sort(nb,sig,s,ix)
-    do i = 1,nb
-      v(:,i) = vt(ix(i),:)
+    do i = 1, nb_int
+      s(i) = ws_sig(nb_int - i + 1)
+      v(1:int(n), i) = ws_vt(nb_int - i + 1, 1:int(n))
     end do
-
-    deallocate(work,A2,u2,vt,sig,ix)
     return
   end subroutine rsvddcmpr
 
@@ -724,68 +980,54 @@ subroutine rsvddcmpc(A,s,v)
   end subroutine svdlistc
 
   subroutine svdlistr(A,s,ns)
-    ! singular value list of matrix A
-    ! A new version that does not use NAG. Instead, it uses the LAPACK
-    ! routine ZGESVD.
+    ! singular value list of real matrix A using divide-and-conquer DGESDD.
     real(WP), dimension(:,:), intent(in) :: A
     real(WP), dimension(:), intent(out) :: s
     integer, intent(in), optional :: ns
-    integer :: nb,nf,nsig
-    integer(LAPACK_INT) :: m,n,info,lda,lwork,ldu,ldvt
-    real(WP), dimension(1,1) :: u,vt ! dummy arrays
-    real(WP), dimension(:), allocatable :: work
-    real(WP), dimension(:), allocatable :: sig,sig2
-    real(WP), dimension(:,:), allocatable :: A2
-    integer, dimension(:), allocatable :: ix
-    ! LAPACK routine
-    external :: DGESVD
+    integer :: nb_int, nsig, i
+    integer(LAPACK_INT) :: m, n, nb, info, lda, lwork, ldu, ldvt
+    real(WP) :: wq(1), u_dum(1,1), vt_dum(1,1)
+    external :: DGESDD
+
     m = size(A,1)
     n = size(A,2)
     nb = min(m,n)
+    nb_int = int(nb)
     info = 0
     if(present(ns)) then
-      nsig = min(nb,ns)
+      nsig = min(nb_int, ns)
     else
-      nsig = nb
+      nsig = nb_int
     end if
     if(size(s) < nsig) then
       write(*,*) 'Error in svdlist: Output array s too small.'
       write(*,*) 'size(s) nsig',size(s),nsig
       stop
     end if
-    ! lda should be >= m. It's worthwhile to choose it to be a multiple of 16
-    if(mod(m,16) == 0) then
-      lda = m
-    else
-      lda = (m/16+1)*16
-    end if
-    allocate(A2(lda,n))
-    A2(1:m,1:n) = A
-    if (lda>m) then
-     A2(m+1:lda,1:n) = zero
-    end if
 
-    allocate(sig(nb),sig2(nb),ix(nb))
-    ! determine the optimal size of the work array
-    allocate(work(1))
-    ldu = 1
-    ldvt = 1
-    lwork = -1
-    call DGESVD('N','N',m,n,A2,lda,sig,u,ldu,vt,ldvt,work,lwork,info)
-    lwork = nint(real(work(1)))
-    deallocate(work)
-    allocate(work(lwork))
-    ! get the singular values
-    call DGESVD('N','N',m,n,A2,lda,sig,u,ldu,vt,ldvt,work,lwork,info)
+    call ensure_rmat(ws_a, m, n)
+    call ensure_rvec(ws_sig, nb)
+    call ensure_ivec(ws_iwork, 8_LAPACK_INT * nb)
+    lda = int(size(ws_a, 1), LAPACK_INT)
+    ws_a(1:m, 1:n) = A
+
+    ldu = 1_LAPACK_INT
+    ldvt = 1_LAPACK_INT
+    lwork = -1_LAPACK_INT
+    call DGESDD('N', m, n, ws_a, lda, ws_sig, u_dum, ldu, vt_dum, ldvt, &
+                wq, lwork, ws_iwork, info)
+    lwork = nint(wq(1), LAPACK_INT)
+    call ensure_rvec(ws_work, lwork)
+    call DGESDD('N', m, n, ws_a, lda, ws_sig, u_dum, ldu, vt_dum, ldvt, &
+                ws_work, lwork, ws_iwork, info)
     if(info /= 0) then
-      write(*,*) 'Error in svdlistr. DGESVD returns info = ',info
+      write(*,*) 'Error in svdlistr. DGESDD returns info = ',info
       stop
     end if
-    ! sort 
-    call sort(nb,sig,sig2,ix)
-    ! sig is an array of singular values in descending order
-    s(1:nsig) = sig2(1:nsig)
-    deallocate(work,A2,sig,sig2,ix)
+
+    do i = 1, nsig
+      s(i) = ws_sig(nb_int - i + 1)
+    end do
     return
   end subroutine svdlistr
 
