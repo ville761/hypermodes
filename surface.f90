@@ -113,9 +113,9 @@ module surface
   ! logical arrays telling which points are on the left-hand side
   logical, dimension(:), allocatable :: li1,li2
 
-  ! Fermi coordinates of the points used in the calculation of the
-  ! overlap matrix
-  real(WP), dimension(:), allocatable :: rp,tp
+  ! Fermi coordinates and Gauss-Legendre weights of the points used in
+  ! the calculation of the overlap matrix
+  real(WP), dimension(:), allocatable :: rp,tp,wrp
 
   ! accuracy parameter N, i.e. Fourier modes on the cylinder go from -N to +N
   integer :: N
@@ -163,10 +163,6 @@ module surface
 
   ! weights used in the quadrature formula
   real(WP), dimension(:), allocatable :: wi,w2,w3
-
-  ! auxiliary arrays
-  real(WP), dimension(:), allocatable :: fr,gr
-  real(WP), dimension(:,:), allocatable :: cf
   
   ! size of standard cell for plotting
   real(WP) :: dl
@@ -207,8 +203,8 @@ module surface
     if(ell1_ <= zero .or. ell2_ <= zero .or. ell3_ <= zero) then
       call fatal_error('Error in surface::init: Lengths ell1, ell2, ell3 must be > 0.')
     end if
-    if(n_ < 0 .or. nb1_ < 2 .or. nr_ < 4) then
-      call fatal_error('Error in surface::init: Invalid N (< 0), nb1 (< 2), or nr (< 4).')
+    if(n_ < 0 .or. nb1_ < 2 .or. nr_ < 2) then
+      call fatal_error('Error in surface::init: Invalid N (< 0), nb1 (< 2), or nr (< 2).')
     end if
     if(rtol_ <= zero .or. atol_ < zero) then
       call fatal_error('Error in surface::init: rtol must be > 0 and atol >= 0.')
@@ -339,7 +335,7 @@ module surface
     ! basis functions are generated
 
 
-    use util, only : acosh,asinh,angle,box_random,init_random_seed
+    use util, only : acosh,asinh,angle,box_random,init_random_seed,gauss_legendre
     use fermi, only : rect2fermi,vect2fermi,project,dist,unproject,fermi2rect
 
     real(WP) :: a,b,c,short
@@ -353,7 +349,7 @@ module surface
     complex(WP) :: z,z1c,z2c,z1,z2,z3,z4,cor1,cor2
     logical :: lr1,lr2
     logical, dimension(:), allocatable :: lc
-    real(WP), dimension(:), allocatable :: s2_arr, s3_arr, si_arr
+    real(WP), dimension(:), allocatable :: s2_arr, s3_arr, si_arr, xg, wg
     character(len=200) :: iomsg_buf
 
     ! Three sides of the hexagon are given by ell1/2, ell2/2 and ell3/2.
@@ -459,7 +455,7 @@ module surface
     ! Create the arrays for the internal points, which are used to
     ! integrate the square moduli of the basis functions.
 
-    allocate(rp(nr),tp(nr))
+    allocate(rp(nr),tp(nr),wrp(nr))
 
 
     ! Calculate the boundary points for each side required, and their
@@ -706,15 +702,14 @@ module surface
 
     !---------------------------------------------------------------!
     ! Get the points used in the calculation of the overlap matrix. !
-    ! The Fermi coordinates of these are stored in rp and tp.       !
+    ! Use nr-point Gauss-Legendre quadrature on [0, rc].            !
     !---------------------------------------------------------------!
-    dr = rc/real(nr-1,wp)
-    tp = 0.0_wp ! t-values are not needed in the calculation
-    do i = 1,nr
-      rp(i) = real(i-1,wp)*dr
-    end do
-    ! allocate the arrays used in the spline integration
-    allocate(fr(nr),gr(nr),cf(3,nr))
+    allocate(xg(nr), wg(nr))
+    call gauss_legendre(nr, xg, wg)
+    rp = half * rc * (xg + one)
+    wrp = half * rc * wg
+    tp = zero ! t-values are not needed in the calculation
+    deallocate(xg, wg)
 
     return
   end subroutine genpoints
@@ -1420,11 +1415,10 @@ subroutine setgrid()
     ! tracks the symplectic pairing via sympl/dsympl.
 
     use basis, only : rfun_both_sorted
-    use util, only : fderiv
     real(WP), intent(in) :: lam
     integer :: ib, i, irow, m, nall, symplcounter, c0, c1, nb_2
     integer :: ir, il, irr, ilr, ierr_any, ierr_loc
-    real(WP) :: freq, nrm0, nrm1, sw
+    real(WP) :: freq, nrm0, nrm1, sw, rad_int
     real(WP), dimension(:), allocatable :: p0, dp0, p1, dp1
 
     Amatr = zero
@@ -1628,19 +1622,17 @@ subroutine setgrid()
 
     ! normalize the basis functions (real +/-m pairs share the same radial norm)
     do m = 0, N
-      fr = fp0_buf(:, m)**2
-      call fderiv(-1, nr, rp, fr, gr, cf)
-      if(gr(nr) <= zero) then
+      rad_int = dot_product(wrp, fp0_buf(:, m)**2)
+      if(rad_int <= zero) then
         call fatal_error('Error in surface::getAB: Non-positive antisymmetric radial norm integral.')
       end if
-      nrm0 = sqrt(2.0_wp * ell1 * gr(nr))
+      nrm0 = sqrt(2.0_wp * ell1 * rad_int)
 
-      fr = fp1_buf(:, m)**2
-      call fderiv(-1, nr, rp, fr, gr, cf)
-      if(gr(nr) <= zero) then
+      rad_int = dot_product(wrp, fp1_buf(:, m)**2)
+      if(rad_int <= zero) then
         call fatal_error('Error in surface::getAB: Non-positive symmetric radial norm integral.')
       end if
-      nrm1 = sqrt(2.0_wp * ell1 * gr(nr))
+      nrm1 = sqrt(2.0_wp * ell1 * rad_int)
 
       if(m == 0) then
         nrms(c0) = nrm0

@@ -157,8 +157,8 @@ program emodes
   if(ell1 <= zero .or. ell2 <= zero .or. ell3 <= zero) then
     call fatal_error('Error in input.dat: Lengths ell1, ell2, ell3 must be > 0.')
   end if
-  if(N < 0 .or. nb1 < 2 .or. nr < 4) then
-    call fatal_error('Error in input.dat: Invalid N (< 0), nb1 (< 2), or nr (< 4).')
+  if(N < 0 .or. nb1 < 2 .or. nr < 2) then
+    call fatal_error('Error in input.dat: Invalid N (< 0), nb1 (< 2), or nr (< 2).')
   end if
   if(rtol <= zero .or. atol < zero) then
     call fatal_error('Error in input.dat: rtol must be > 0 and atol >= 0.')
