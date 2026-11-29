@@ -37,7 +37,7 @@ module surface
   implicit none
 
   private
-  public :: init,getrelsingval,writeevec,writeerror, plot
+  public :: init,getrelsingval,writeevec,writeerror,compute_error,plot
 
   !----------------------------!
   ! Fenchel-Nielsen parameters !
@@ -127,25 +127,15 @@ module surface
   ! number of boundary conditions
   integer :: nbc
 
-  ! real boundary matrices used in the method
-  real(WP), dimension(:,:), allocatable :: Amatr
-  real(WP), dimension(:,:), allocatable :: Bmatr
-
-  ! precomputed real assembly geometry, trig tables, and reusable buffers
+  ! precomputed real assembly geometry and trig tables (read-only after init)
   real(WP), dimension(:), allocatable :: sqrt_wi, sqrt_w2, sqrt_w3
   real(WP), dimension(:), allocatable :: rs_all
   integer, dimension(:), allocatable :: ix_all
   logical, dimension(:), allocatable :: is_neg_b
   real(WP), dimension(:,:), allocatable :: cos_b, sin_b
-  real(WP), dimension(:,:), allocatable :: f_b, dfr_b, dft_b, dfn_b, dftan_b
-  real(WP), dimension(:,:), allocatable :: fp0_buf, fp1_buf
-
-  ! normalization constant for the basis function
-  ! this will be the L^2 Norm over a cylinder inscribed in the surface
-  real(WP), dimension(:), allocatable :: nrms
 
  
-  ! dimensions of Amat
+  ! dimensions of Amatr
   integer :: n1,n2
 
   ! parameter giving the length of the cylinder which defines the
@@ -197,7 +187,7 @@ module surface
     real(WP), intent(in), optional :: lam1_
     integer, intent(in), optional :: ode_method_
   
-    integer :: nall, m
+    integer :: nall, m, ib, irow, symplcounter
     real(WP), dimension(:), allocatable :: r_all, theta_b
 
     if(ell1_ <= zero .or. ell2_ <= zero .or. ell3_ <= zero) then
@@ -239,7 +229,6 @@ module surface
 
     ! number of basis functions to be used
     nm = 2*(2*N+1)
-    allocate(nrms(nm))
 
     !-------------------------------------------------
     ! Predict the total number of boundary conditions.
@@ -267,8 +256,6 @@ module surface
     if(n1 < n2) then
       call fatal_error('Error in surface::init: Underdetermined system (n1 < n2); increase nb1 or decrease N.')
     end if
-    allocate(Amatr(n1,n2))
-    allocate(Bmatr(2*n1,n2))
 
     ! Precompute sqrt quadrature weights, sorted radii, and real trig tables
     if(allocated(sqrt_wi)) deallocate(sqrt_wi)
@@ -279,13 +266,6 @@ module surface
     if(allocated(is_neg_b)) deallocate(is_neg_b)
     if(allocated(cos_b)) deallocate(cos_b)
     if(allocated(sin_b)) deallocate(sin_b)
-    if(allocated(f_b)) deallocate(f_b)
-    if(allocated(dfr_b)) deallocate(dfr_b)
-    if(allocated(dft_b)) deallocate(dft_b)
-    if(allocated(dfn_b)) deallocate(dfn_b)
-    if(allocated(dftan_b)) deallocate(dftan_b)
-    if(allocated(fp0_buf)) deallocate(fp0_buf)
-    if(allocated(fp1_buf)) deallocate(fp1_buf)
 
     allocate(sqrt_wi(nzbi), sqrt_w2(nzb2), sqrt_w3(nzb3))
     sqrt_wi = sqrt(wi)
@@ -310,8 +290,46 @@ module surface
     end do
     deallocate(r_all, theta_b)
 
-    allocate(f_b(2*nb, nm), dfr_b(2*nb, nm), dft_b(2*nb, nm), dfn_b(2*nb, nm), dftan_b(2*nb, nm))
-    allocate(fp0_buf(nr, 0:N), fp1_buf(nr, 0:N))
+    ! Precompute symplectic pairing maps once (invariant wrt lambda)
+    irow = 1
+    symplcounter = 1
+    do ib = 1, nzbi
+      sympl(symplcounter)      = irow
+      sympl(symplcounter + 1)  = irow + n1
+      irow = irow + 1
+      dsympl(symplcounter)     = irow
+      dsympl(symplcounter + 1) = irow + n1
+      symplcounter = symplcounter + 2
+      irow = irow + 1
+      if(tans) irow = irow + 1
+
+      sympl(symplcounter)      = irow
+      sympl(symplcounter + 1)  = irow + n1
+      irow = irow + 1
+      dsympl(symplcounter)     = irow
+      dsympl(symplcounter + 1) = irow + n1
+      symplcounter = symplcounter + 2
+      irow = irow + 1
+      if(tans) irow = irow + 1
+    end do
+    do ib = 1, nzb2
+      sympl(symplcounter)      = irow
+      sympl(symplcounter + 1)  = irow + n1
+      irow = irow + 1
+      dsympl(symplcounter)     = irow
+      dsympl(symplcounter + 1) = irow + n1
+      symplcounter = symplcounter + 2
+      irow = irow + 1
+    end do
+    do ib = 1, nzb3
+      sympl(symplcounter)      = irow
+      sympl(symplcounter + 1)  = irow + n1
+      irow = irow + 1
+      dsympl(symplcounter)     = irow
+      dsympl(symplcounter + 1) = irow + n1
+      symplcounter = symplcounter + 2
+      irow = irow + 1
+    end do
 
     ! volume of the cylinder
     Vol = 2.0_wp*ell1*rc
@@ -779,22 +797,23 @@ module surface
 
   subroutine getrelsingval(lam,sig)
     ! Calculate the subspace angle sigs(1) and the following singular
-    ! values, if requested.
+    ! values, if requested (thread-safe via local workspace matrices).
     use linalg, only : subspace_svd
     implicit none
     real(WP), intent(in) :: lam
     real(WP), dimension(:), intent(out) :: sig
-    real(WP), dimension(:), allocatable :: sigs
+    real(WP), dimension(:), allocatable :: sigs, nrms_loc
+    real(WP), dimension(:,:), allocatable :: A_loc, B_loc
     integer :: ns ! the number of singular values to be returned
-    integer :: n22
-    call getAB(lam)
-    n22 = size(Amatr,2)
-    ns = min(size(sig),n22)
+
+    allocate(A_loc(n1, n2), B_loc(2*n1, n2), nrms_loc(n2))
+    call getAB_local(lam, A_loc, B_loc, nrms_loc)
+    ns = min(size(sig), n2)
     allocate(sigs(ns))
-    call subspace_svd(Amatr,Bmatr,sigs,ns)
+    call subspace_svd(A_loc, B_loc, sigs, ns)
     sig = -1.0_wp
     sig(1:ns) = sigs(1:ns)
-    deallocate(sigs)
+    deallocate(sigs, A_loc, B_loc, nrms_loc)
     return
   end subroutine getrelsingval
 
@@ -818,11 +837,11 @@ subroutine writeevec(lam,sig0,nsig,nouf)
 
     real(WP) :: err1, deltalam
     real(WP) :: symplform, normconst
-    real(WP), dimension(:,:), allocatable :: Rmat
+    real(WP), dimension(:,:), allocatable :: Rmat, A_loc, B_loc
     real(WP), dimension(:,:), allocatable :: v,w,sw1,sw2, tildew
     complex(WP), dimension(:,:), allocatable :: cmplxw
     real(WP), dimension(:,:), allocatable :: esu, esv
-    real(WP), dimension(:), allocatable :: esigs, wreal
+    real(WP), dimension(:), allocatable :: esigs, wreal, nrms_loc, nrms_tmp
 
     integer, dimension(:), allocatable :: ix
 
@@ -842,17 +861,18 @@ subroutine writeevec(lam,sig0,nsig,nouf)
     end if
 
     allocate(w(n2,nsig))
+    allocate(A_loc(n1,n2), B_loc(2*n1,n2), nrms_loc(n2), nrms_tmp(n2))
 
-    call getAB(lam)
-    n12 = size(Amatr,1)
-    n22 = size(Amatr,2)
-    nb11 = size(Bmatr,1)
+    call getAB_local(lam, A_loc, B_loc, nrms_loc)
+    n12 = n1
+    n22 = n2
+    nb11 = 2*n1
     allocate(s(ns))
     allocate(v(n22,ns))
     allocate(sw1(nb11,nsig))
     allocate(sw2(nb11,nsig))
     allocate(Rmat(n22,n22))
-    call subspace_svd(Amatr,Bmatr,s,ns,v,Rmat)
+    call subspace_svd(A_loc,B_loc,s,ns,v,Rmat)
     
     !Now proceed solving!
     do j = 1,nsig
@@ -876,11 +896,11 @@ subroutine writeevec(lam,sig0,nsig,nouf)
     ! Use Green's formula to normalize the basis function (this needs reasonable accuracy in the solvers)
     deltalam = 1000.0_wp * max(one, abs(lam)) * sqrt(eps)
     do j = 1,isig
-        sw1(:,j) = MATMUL(Bmatr(:,:),w(:,j))
+        sw1(:,j) = MATMUL(B_loc(:,:),w(:,j))
     end do
-    call getAB(lam + deltalam)
+    call getAB_local(lam + deltalam, A_loc, B_loc, nrms_tmp)
     do j = 1,isig
-        sw2(:,j) = MATMUL(Bmatr(:,:),w(:,j))
+        sw2(:,j) = MATMUL(B_loc(:,:),w(:,j))
     end do
     do j = 1,isig
          sw2(:,j) = ( sw2(:,j) - sw1(:,j) ) / deltalam
@@ -941,9 +961,10 @@ subroutine writeevec(lam,sig0,nsig,nouf)
     !we would like to have that with respect to the original basis (without normalization)        
     do j = 1,isig
         do im = 1,n2
-         w(im,j) = w(im,j)/nrms(im)
+         w(im,j) = w(im,j)/nrms_loc(im)
         end do
     end do
+    deallocate(A_loc, B_loc, nrms_loc, nrms_tmp)
     ! check whether the output is to be formatted or unformatted
     inquire(nouf,form=muoto)
     
@@ -983,12 +1004,44 @@ subroutine writeevec(lam,sig0,nsig,nouf)
 
 
 
+  subroutine compute_error(lam, nsig, err_out)
+    ! Compute rigorous a posteriori eigenvalue error bounds for lam (thread-safe).
+    use linalg, only : subspace_svd, rlinsolve, norm
+    implicit none
+    real(WP), intent(in) :: lam
+    integer, intent(in) :: nsig
+    real(WP), dimension(:), intent(out) :: err_out
+
+    real(WP), dimension(:,:), allocatable :: A_loc, B_loc, Rmat, v, w
+    real(WP), dimension(:), allocatable :: s, nrms_loc
+    integer :: ns, j
+
+    ns = min(nbc, n2)
+    if(nsig < 1 .or. nsig > ns .or. size(err_out) < nsig) then
+      call fatal_error('Error in compute_error: nsig out of valid range.')
+    end if
+
+    allocate(A_loc(n1, n2), B_loc(2*n1, n2), nrms_loc(n2))
+    allocate(w(n2, nsig), s(ns), v(n2, ns), Rmat(n2, n2))
+
+    call getAB_local(lam, A_loc, B_loc, nrms_loc)
+    call subspace_svd(A_loc, B_loc, s, ns, v, Rmat)
+
+    do j = 1, nsig
+      call rlinsolve(Rmat, v(:, j), w(:, j))
+      err_out(j) = 5.0_wp * (33.0_wp / (LL**2) + 6.0_wp / LL + one) * &
+                   norm(matmul(A_loc, w(:, j))) / norm(w(:, j))
+    end do
+
+    deallocate(A_loc, B_loc, nrms_loc, w, s, v, Rmat)
+    return
+  end subroutine compute_error
+
+
 subroutine writeerror(lam,sig0,nsig,nouf,fm2)
     
     ! write the theoretical error(s) corresponding to eigenvalue lam into a file    
 
-    use linalg, only : subspace_svd, rlinsolve, norm
-    use basis, only : fz_both
     implicit none
     !format string for the best output
     character(len=100),intent(in) :: fm2
@@ -997,16 +1050,9 @@ subroutine writeerror(lam,sig0,nsig,nouf,fm2)
     integer, intent(in) :: nsig ! (max) number of errors of singular vectors requested
     integer, intent(in) :: nouf ! output channel number
 
-    real(WP) :: err1
-    real(WP), dimension(:,:), allocatable :: Rmat
-    real(WP), dimension(:,:), allocatable :: v,w
     real(WP), dimension(:), allocatable :: error
-    real(WP), dimension(:), allocatable :: s
-    integer :: im,ns,j,i,m
-    complex(WP) :: twist1,twist2,twist3
-    real(WP) :: el
     character(len=12) :: muoto
-    integer :: n12,n22
+    integer :: ns
 
     ns = min(nbc,n2)
 
@@ -1014,31 +1060,15 @@ subroutine writeerror(lam,sig0,nsig,nouf,fm2)
       call fatal_error('Error in writeerror: nsig out of valid range.')
     end if
 
-    allocate(w(n2,nsig))
     allocate(error(nsig))
-
-    call getAB(lam)
-    n12 = size(Amatr,1)
-    n22 = size(Amatr,2)
-    allocate(s(ns))
-    allocate(v(n22,ns))
-    allocate(Rmat(n22,n22))
-    call subspace_svd(Amatr,Bmatr,s,ns,v,Rmat)
-    
-    !Now proceed solving and compute the error from the singular vectors!
-    do j = 1,nsig
-        call rlinsolve(Rmat,v(:,j),w(:,j))
-        error(j) = 5*( 33 / ( LL ** 2) + 6 / LL + 1)*norm(MATMUL(Amatr,w(:,j)))/norm(w(:,j))
-    end do
-
-    deallocate(Rmat)
+    call compute_error(lam, nsig, error)
 
     ! check whether the output is to be formatted or unformatted
     inquire(nouf,form=muoto)
 
     write(nouf,fm2) lam, error(:)
 
-    deallocate(s,v,w,error)
+    deallocate(error)
     return
   end subroutine writeerror
 
@@ -1069,10 +1099,10 @@ subroutine writeerror(lam,sig0,nsig,nouf,fm2)
 	
     real(WP) :: deltalam
     real(WP) :: symplform, normconst
-    real(WP), dimension(:,:), allocatable :: Rmat
+    real(WP), dimension(:,:), allocatable :: Rmat, A_loc, B_loc
     real(WP), dimension(:,:), allocatable :: sw1,sw2,w, tildew
     real(WP), dimension(:,:), allocatable :: esu, esv
-    real(WP), dimension(:), allocatable :: esigs
+    real(WP), dimension(:), allocatable :: esigs, nrms_loc, nrms_tmp
     complex(WP), dimension(:,:), allocatable :: cmplxw
     real(WP) :: el
     character(len=12) :: muoto
@@ -1087,17 +1117,18 @@ subroutine writeerror(lam,sig0,nsig,nouf,fm2)
     dl = dl_
 	
     allocate(w(n2,nsig))
+    allocate(A_loc(n1,n2), B_loc(2*n1,n2), nrms_loc(n2), nrms_tmp(n2))
 
-    call getAB(lam)
-    n12 = size(Amatr,1)
-    n22 = size(Amatr,2)
-    nb11 = size(Bmatr,1)
+    call getAB_local(lam, A_loc, B_loc, nrms_loc)
+    n12 = n1
+    n22 = n2
+    nb11 = 2*n1
     allocate(s(ns))
     allocate(v(n22,ns))
     allocate(sw1(nb11,nsig))
     allocate(sw2(nb11,nsig))
     allocate(Rmat(n22,n22))
-    call subspace_svd(Amatr,Bmatr,s,ns,v,Rmat)
+    call subspace_svd(A_loc,B_loc,s,ns,v,Rmat)
     
     !Now proceed solving!
     do j = 1,nsig
@@ -1120,11 +1151,11 @@ subroutine writeerror(lam,sig0,nsig,nouf,fm2)
   ! Use Green's formula to normalize the basis function (this needs reasonable accuracy in the solvers)
     deltalam = 1000.0_wp * max(one, abs(lam)) * sqrt(eps)
     do j = 1,isig
-        sw1(:,j) = MATMUL(Bmatr(:,:),w(:,j))
+        sw1(:,j) = MATMUL(B_loc(:,:),w(:,j))
     end do
-    call getAB(lam + deltalam)
+    call getAB_local(lam + deltalam, A_loc, B_loc, nrms_tmp)
     do j = 1,isig
-        sw2(:,j) = MATMUL(Bmatr(:,:),w(:,j))
+        sw2(:,j) = MATMUL(B_loc(:,:),w(:,j))
     end do
     do j = 1,isig
          sw2(:,j) = ( sw2(:,j) - sw1(:,j) ) / deltalam
@@ -1185,9 +1216,10 @@ subroutine writeerror(lam,sig0,nsig,nouf,fm2)
     !we would like to have that with respect to the original basis (without normalization)        
     do j = 1,isig
         do im = 1,n2
-         w(im,j) = w(im,j)/nrms(im)
+         w(im,j) = w(im,j)/nrms_loc(im)
         end do
     end do
+    deallocate(A_loc, B_loc, nrms_loc, nrms_tmp)
     ! check whether the output is to be formatted or unformatted
     inquire(nouf,form=muoto)
     
@@ -1407,28 +1439,31 @@ subroutine setgrid()
 
  
 
-  subroutine getAB(lam)
-    ! Construct real matrices Amatr and Bmatr directly in the real cos/sin basis.
-    ! Amatr contains weighted differences of function values, normal derivatives,
-    ! and (optionally) tangential derivatives along the glued sides.
-    ! Bmatr contains the weighted boundary values on both sides individually and
-    ! tracks the symplectic pairing via sympl/dsympl.
-
+  subroutine getAB_local(lam, Amatr_loc, Bmatr_loc, nrms_loc)
+    ! Thread-safe local assembly of real matrices Amatr_loc and Bmatr_loc and radial
+    ! normalization vector nrms_loc directly in the real cos/sin basis.
     use basis, only : rfun_both_sorted
     real(WP), intent(in) :: lam
-    integer :: ib, i, irow, m, nall, symplcounter, c0, c1, nb_2
+    real(WP), dimension(:,:), intent(out) :: Amatr_loc, Bmatr_loc
+    real(WP), dimension(:), intent(out) :: nrms_loc
+    integer :: ib, i, irow, m, nall, c0, c1, nb_2
     integer :: ir, il, irr, ilr, ierr_any, ierr_loc
     real(WP) :: freq, nrm0, nrm1, sw, rad_int
     real(WP), dimension(:), allocatable :: p0, dp0, p1, dp1
+    real(WP), dimension(:,:), allocatable :: f_b, dfr_b, dft_b, dfn_b, dftan_b
+    real(WP), dimension(:,:), allocatable :: fp0_buf, fp1_buf
 
-    Amatr = zero
-    Bmatr = zero
+    Amatr_loc = zero
+    Bmatr_loc = zero
 
     nall = 2*nb + nr
     nb_2 = 2*nb
     c0 = N + 1
     c1 = 3*N + 2
     ierr_any = 0
+
+    allocate(f_b(nb_2, nm), dfr_b(nb_2, nm), dft_b(nb_2, nm), dfn_b(nb_2, nm), dftan_b(nb_2, nm))
+    allocate(fp0_buf(nr, 0:N), fp1_buf(nr, 0:N))
 
 !$omp parallel do default(shared) private(m,i,p0,dp0,p1,dp1,freq,ierr_loc) reduction(max:ierr_any) schedule(dynamic,1)
     do m = 0, N
@@ -1473,7 +1508,8 @@ subroutine setgrid()
     end do
 !$omp end parallel do
     if(ierr_any /= 0) then
-      call fatal_error('Error in surface::getAB: Radial ODE integration failed.')
+      deallocate(f_b, dfr_b, dft_b, dfn_b, dftan_b, fp0_buf, fp1_buf)
+      call fatal_error('Error in surface::getAB_local: Radial ODE integration failed.')
     end if
 
     !-----------------------------------------------------------!
@@ -1495,7 +1531,6 @@ subroutine setgrid()
     end if
 
     irow = 1
-    symplcounter = 1
     !---------------------------------------------------------!
     ! impose the glueing conditions for the separate Y-pieces !
     !---------------------------------------------------------!
@@ -1506,47 +1541,37 @@ subroutine setgrid()
       il  = nb + ir
       ilr = nb + irr
 
-      Amatr(irow, :)    = (f_b(ir, :) - f_b(irr, :)) * sw
-      Bmatr(irow, :)    = f_b(ir, :) * sw
-      Bmatr(irow+n1, :) = f_b(irr, :) * sw
-      sympl(symplcounter)     = irow
-      sympl(symplcounter + 1) = irow + n1
+      Amatr_loc(irow, :)    = (f_b(ir, :) - f_b(irr, :)) * sw
+      Bmatr_loc(irow, :)    = f_b(ir, :) * sw
+      Bmatr_loc(irow+n1, :) = f_b(irr, :) * sw
       irow = irow + 1
 
-      Amatr(irow, :)    = (dfn_b(ir, :) + dfn_b(irr, :)) * sw
-      Bmatr(irow, :)    = dfn_b(ir, :) * sw
-      Bmatr(irow+n1, :) = dfn_b(irr, :) * sw
-      dsympl(symplcounter)     = irow
-      dsympl(symplcounter + 1) = irow + n1
-      symplcounter = symplcounter + 2
+      Amatr_loc(irow, :)    = (dfn_b(ir, :) + dfn_b(irr, :)) * sw
+      Bmatr_loc(irow, :)    = dfn_b(ir, :) * sw
+      Bmatr_loc(irow+n1, :) = dfn_b(irr, :) * sw
       irow = irow + 1
 
       if(tans) then
-        Amatr(irow, :)    = (dftan_b(ir, :) + dftan_b(irr, :)) * sw
-        Bmatr(irow, :)    = dftan_b(ir, :) * sw
-        Bmatr(irow+n1, :) = dftan_b(irr, :) * sw
+        Amatr_loc(irow, :)    = (dftan_b(ir, :) + dftan_b(irr, :)) * sw
+        Bmatr_loc(irow, :)    = dftan_b(ir, :) * sw
+        Bmatr_loc(irow+n1, :) = dftan_b(irr, :) * sw
         irow = irow + 1
       end if
 
-      Amatr(irow, :)    = (f_b(il, :) - f_b(ilr, :)) * sw
-      Bmatr(irow, :)    = f_b(il, :) * sw
-      Bmatr(irow+n1, :) = f_b(ilr, :) * sw
-      sympl(symplcounter)     = irow
-      sympl(symplcounter + 1) = irow + n1
+      Amatr_loc(irow, :)    = (f_b(il, :) - f_b(ilr, :)) * sw
+      Bmatr_loc(irow, :)    = f_b(il, :) * sw
+      Bmatr_loc(irow+n1, :) = f_b(ilr, :) * sw
       irow = irow + 1
 
-      Amatr(irow, :)    = (dfn_b(il, :) + dfn_b(ilr, :)) * sw
-      Bmatr(irow, :)    = dfn_b(il, :) * sw
-      Bmatr(irow+n1, :) = dfn_b(ilr, :) * sw
-      dsympl(symplcounter)     = irow
-      dsympl(symplcounter + 1) = irow + n1
-      symplcounter = symplcounter + 2
+      Amatr_loc(irow, :)    = (dfn_b(il, :) + dfn_b(ilr, :)) * sw
+      Bmatr_loc(irow, :)    = dfn_b(il, :) * sw
+      Bmatr_loc(irow+n1, :) = dfn_b(ilr, :) * sw
       irow = irow + 1
 
       if(tans) then
-        Amatr(irow, :)    = (dftan_b(il, :) + dftan_b(ilr, :)) * sw
-        Bmatr(irow, :)    = dftan_b(il, :) * sw
-        Bmatr(irow+n1, :) = dftan_b(ilr, :) * sw
+        Amatr_loc(irow, :)    = (dftan_b(il, :) + dftan_b(ilr, :)) * sw
+        Bmatr_loc(irow, :)    = dftan_b(il, :) * sw
+        Bmatr_loc(irow+n1, :) = dftan_b(ilr, :) * sw
         irow = irow + 1
       end if
     end do
@@ -1561,19 +1586,14 @@ subroutine setgrid()
       ir = izb2(ib)
       il = nb + ir
 
-      Amatr(irow, :)    = (f_b(ir, :) - f_b(il, :)) * sw
-      Bmatr(irow, :)    = f_b(ir, :) * sw
-      Bmatr(irow+n1, :) = f_b(il, :) * sw
-      sympl(symplcounter)     = irow
-      sympl(symplcounter + 1) = irow + n1
+      Amatr_loc(irow, :)    = (f_b(ir, :) - f_b(il, :)) * sw
+      Bmatr_loc(irow, :)    = f_b(ir, :) * sw
+      Bmatr_loc(irow+n1, :) = f_b(il, :) * sw
       irow = irow + 1
 
-      Amatr(irow, :)    = (dfn_b(ir, :) + dfn_b(il, :)) * sw
-      Bmatr(irow, :)    = dfn_b(ir, :) * sw
-      Bmatr(irow+n1, :) = dfn_b(il, :) * sw
-      dsympl(symplcounter)     = irow
-      dsympl(symplcounter + 1) = irow + n1
-      symplcounter = symplcounter + 2
+      Amatr_loc(irow, :)    = (dfn_b(ir, :) + dfn_b(il, :)) * sw
+      Bmatr_loc(irow, :)    = dfn_b(ir, :) * sw
+      Bmatr_loc(irow+n1, :) = dfn_b(il, :) * sw
       irow = irow + 1
     end do
 
@@ -1582,19 +1602,14 @@ subroutine setgrid()
       ir = izb3(ib)
       il = nb + ir
 
-      Amatr(irow, :)    = (f_b(ir, :) - f_b(il, :)) * sw
-      Bmatr(irow, :)    = f_b(ir, :) * sw
-      Bmatr(irow+n1, :) = f_b(il, :) * sw
-      sympl(symplcounter)     = irow
-      sympl(symplcounter + 1) = irow + n1
+      Amatr_loc(irow, :)    = (f_b(ir, :) - f_b(il, :)) * sw
+      Bmatr_loc(irow, :)    = f_b(ir, :) * sw
+      Bmatr_loc(irow+n1, :) = f_b(il, :) * sw
       irow = irow + 1
 
-      Amatr(irow, :)    = (dfn_b(ir, :) + dfn_b(il, :)) * sw
-      Bmatr(irow, :)    = dfn_b(ir, :) * sw
-      Bmatr(irow+n1, :) = dfn_b(il, :) * sw
-      dsympl(symplcounter)     = irow
-      dsympl(symplcounter + 1) = irow + n1
-      symplcounter = symplcounter + 2
+      Amatr_loc(irow, :)    = (dfn_b(ir, :) + dfn_b(il, :)) * sw
+      Bmatr_loc(irow, :)    = dfn_b(ir, :) * sw
+      Bmatr_loc(irow+n1, :) = dfn_b(il, :) * sw
       irow = irow + 1
     end do
 
@@ -1604,18 +1619,18 @@ subroutine setgrid()
         sw = sqrt_w2(ib)
         ir = izb2(ib)
         il = nb + ir
-        Amatr(irow, :)    = (dftan_b(ir, :) - dftan_b(il, :)) * sw
-        Bmatr(irow, :)    = dftan_b(ir, :) * sw
-        Bmatr(irow+n1, :) = dftan_b(il, :) * sw
+        Amatr_loc(irow, :)    = (dftan_b(ir, :) - dftan_b(il, :)) * sw
+        Bmatr_loc(irow, :)    = dftan_b(ir, :) * sw
+        Bmatr_loc(irow+n1, :) = dftan_b(il, :) * sw
         irow = irow + 1
       end do
       do ib = 1, nzb3
         sw = sqrt_w3(ib)
         ir = izb3(ib)
         il = nb + ir
-        Amatr(irow, :)    = (dftan_b(ir, :) - dftan_b(il, :)) * sw
-        Bmatr(irow, :)    = dftan_b(ir, :) * sw
-        Bmatr(irow+n1, :) = dftan_b(il, :) * sw
+        Amatr_loc(irow, :)    = (dftan_b(ir, :) - dftan_b(il, :)) * sw
+        Bmatr_loc(irow, :)    = dftan_b(ir, :) * sw
+        Bmatr_loc(irow+n1, :) = dftan_b(il, :) * sw
         irow = irow + 1
       end do
     end if
@@ -1624,40 +1639,43 @@ subroutine setgrid()
     do m = 0, N
       rad_int = dot_product(wrp, fp0_buf(:, m)**2)
       if(rad_int <= zero) then
-        call fatal_error('Error in surface::getAB: Non-positive antisymmetric radial norm integral.')
+        deallocate(f_b, dfr_b, dft_b, dfn_b, dftan_b, fp0_buf, fp1_buf)
+        call fatal_error('Error in surface::getAB_local: Non-positive antisymmetric radial norm integral.')
       end if
       nrm0 = sqrt(2.0_wp * ell1 * rad_int)
 
       rad_int = dot_product(wrp, fp1_buf(:, m)**2)
       if(rad_int <= zero) then
-        call fatal_error('Error in surface::getAB: Non-positive symmetric radial norm integral.')
+        deallocate(f_b, dfr_b, dft_b, dfn_b, dftan_b, fp0_buf, fp1_buf)
+        call fatal_error('Error in surface::getAB_local: Non-positive symmetric radial norm integral.')
       end if
       nrm1 = sqrt(2.0_wp * ell1 * rad_int)
 
       if(m == 0) then
-        nrms(c0) = nrm0
-        Amatr(:, c0) = Amatr(:, c0) / nrm0
-        Bmatr(:, c0) = Bmatr(:, c0) / nrm0
-        nrms(c1) = nrm1
-        Amatr(:, c1) = Amatr(:, c1) / nrm1
-        Bmatr(:, c1) = Bmatr(:, c1) / nrm1
+        nrms_loc(c0) = nrm0
+        Amatr_loc(:, c0) = Amatr_loc(:, c0) / nrm0
+        Bmatr_loc(:, c0) = Bmatr_loc(:, c0) / nrm0
+        nrms_loc(c1) = nrm1
+        Amatr_loc(:, c1) = Amatr_loc(:, c1) / nrm1
+        Bmatr_loc(:, c1) = Bmatr_loc(:, c1) / nrm1
       else
-        nrms(c0+m) = nrm0; nrms(c0-m) = nrm0
-        Amatr(:, c0+m) = Amatr(:, c0+m) / nrm0
-        Amatr(:, c0-m) = Amatr(:, c0-m) / nrm0
-        Bmatr(:, c0+m) = Bmatr(:, c0+m) / nrm0
-        Bmatr(:, c0-m) = Bmatr(:, c0-m) / nrm0
+        nrms_loc(c0+m) = nrm0; nrms_loc(c0-m) = nrm0
+        Amatr_loc(:, c0+m) = Amatr_loc(:, c0+m) / nrm0
+        Amatr_loc(:, c0-m) = Amatr_loc(:, c0-m) / nrm0
+        Bmatr_loc(:, c0+m) = Bmatr_loc(:, c0+m) / nrm0
+        Bmatr_loc(:, c0-m) = Bmatr_loc(:, c0-m) / nrm0
 
-        nrms(c1+m) = nrm1; nrms(c1-m) = nrm1
-        Amatr(:, c1+m) = Amatr(:, c1+m) / nrm1
-        Amatr(:, c1-m) = Amatr(:, c1-m) / nrm1
-        Bmatr(:, c1+m) = Bmatr(:, c1+m) / nrm1
-        Bmatr(:, c1-m) = Bmatr(:, c1-m) / nrm1
+        nrms_loc(c1+m) = nrm1; nrms_loc(c1-m) = nrm1
+        Amatr_loc(:, c1+m) = Amatr_loc(:, c1+m) / nrm1
+        Amatr_loc(:, c1-m) = Amatr_loc(:, c1-m) / nrm1
+        Bmatr_loc(:, c1+m) = Bmatr_loc(:, c1+m) / nrm1
+        Bmatr_loc(:, c1-m) = Bmatr_loc(:, c1-m) / nrm1
       end if
     end do
 
+    deallocate(f_b, dfr_b, dft_b, dfn_b, dftan_b, fp0_buf, fp1_buf)
     return
-  end subroutine getAB
+  end subroutine getAB_local
 
   subroutine gethexagon(a,b,c,centres,corners,radii,sides)
     ! calculate the geodesics surrounding the hexagon, defined

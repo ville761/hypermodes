@@ -53,6 +53,7 @@ module linalg
   real(WP), dimension(:), allocatable, private :: ws_work, ws_tau, ws_sig
   integer(LAPACK_INT), dimension(:), allocatable, private :: ws_iwork
   real(WP), dimension(:,:), allocatable, private :: ws_a, ws_b, ws_rst, ws_u2, ws_vt
+!$omp threadprivate(ws_work, ws_tau, ws_sig, ws_iwork, ws_a, ws_b, ws_rst, ws_u2, ws_vt)
 
   contains
 

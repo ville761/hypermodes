@@ -17,9 +17,16 @@
 module tasks
 
 use params
+!$ use omp_lib
 implicit none
 public
-private :: refine_minimum
+private :: refine_minimum, grow_scan_chunk, scan_chunk_t
+
+type :: scan_chunk_t
+  integer :: n = 0
+  real(WP), dimension(:), allocatable :: lam
+  real(WP), dimension(:,:), allocatable :: sigs
+end type scan_chunk_t
 
 integer, dimension(20), private :: isav
 real(WP), dimension(20), private :: rsav
@@ -49,12 +56,15 @@ subroutine task1(ell1,ell2,ell3,t1,t2,t3,N,lam0,lam1,dlam1,dlam2,nb1,ouf,rc, &
   character(len=*), intent(in) :: ouf,ouf2
   logical, intent(in) :: bisec,tans
 
-  real(WP) :: x1,x2,x3,y1,y2,y3,dlam,lam
-  real(WP), dimension(nsmax) :: sigs
-  real(WP), dimension(:,:), allocatable :: s0
+  real(WP) :: x1,x2,x3,y1,y2,y3,dlam,lam,dchunk,c_lo,c_hi
+  real(WP), dimension(nsmax) :: cur_sigs,tmp_sigs
+  real(WP), dimension(:), allocatable :: all_lam,cand_lam
+  real(WP), dimension(:,:), allocatable :: all_sigs,cand_sigs
+  integer, dimension(:), allocatable :: cand_idx
+  type(scan_chunk_t), dimension(:), allocatable :: chunks
   character(len=100) :: fm1,fm2
   character(len=200) :: iomsg_buf
-  integer :: i,j,ns,nlam,iovar
+  integer :: i,j,ns,ic,jc,np,cap,ntot,offset,nchunks,nthreads,ncand,iovar
   logical :: have_sigs
 
   !write(*,*) 'precision = ',prec
@@ -102,69 +112,122 @@ subroutine task1(ell1,ell2,ell3,t1,t2,t3,N,lam0,lam1,dlam1,dlam2,nb1,ouf,rc, &
 
   !----------------------------------------------------------------!
   ! Compute the smallest singular value for various values of the           !
-  ! eigenvalue lambda.  The sought eigenvalues are zeros of this   !
-  ! function.                                                      !
+  ! eigenvalue lambda using dynamic OpenMP chunk scheduling.       !
   !----------------------------------------------------------------!
 
-  ! create an array for the data
-  if(bisec) then
-    dlam = dlam1
-    nlam = ceiling((lam1-lam0)/dlam)+2
-    allocate(s0(nlam,2))
+  nthreads = 1
+  !$ nthreads = omp_get_max_threads()
+  if(nthreads <= 1 .or. lam1 - lam0 <= two * dlam1) then
+    nchunks = 1
+  else
+    nchunks = min(64, max(4 * nthreads, ceiling(lam1 - lam0)))
+    nchunks = min(nchunks, max(1, int((lam1 - lam0) / (two * dlam1))))
   end if
-    
+  allocate(chunks(nchunks))
+  dchunk = (lam1 - lam0) / real(nchunks, wp)
+
+!$omp parallel do default(shared) private(ic, c_lo, c_hi, cap, np, lam, dlam, cur_sigs) schedule(dynamic, 1)
+  do ic = 1, nchunks
+    c_lo = lam0 + real(ic - 1, wp) * dchunk
+    if(ic == nchunks) then
+      c_hi = lam1
+    else
+      c_hi = lam0 + real(ic, wp) * dchunk
+    end if
+    cap = max(8, ceiling((c_hi - c_lo) / dlam1) + 4)
+    allocate(chunks(ic)%lam(cap), chunks(ic)%sigs(ns, cap))
+    np = 0
+    lam = c_lo
+    do while((ic == nchunks .and. lam <= c_hi) .or. (ic < nchunks .and. lam < c_hi))
+      call getrelsingval(lam, cur_sigs(1:ns))
+      call free_memory
+      np = np + 1
+      if(np > cap) call grow_scan_chunk(chunks(ic), cap)
+      chunks(ic)%lam(np) = lam
+      chunks(ic)%sigs(1:ns, np) = cur_sigs(1:ns)
+      dlam = max(dlam1, sqrt(lam + one) * cur_sigs(1) * dlam2)
+      lam = lam + dlam
+    end do
+    chunks(ic)%n = np
+  end do
+!$omp end parallel do
+
+  ntot = 0
+  do ic = 1, nchunks
+    ntot = ntot + chunks(ic)%n
+  end do
+  allocate(all_lam(ntot), all_sigs(ns, ntot))
+  offset = 0
+  do ic = 1, nchunks
+    np = chunks(ic)%n
+    if(np > 0) then
+      all_lam(offset+1:offset+np) = chunks(ic)%lam(1:np)
+      all_sigs(1:ns, offset+1:offset+np) = chunks(ic)%sigs(1:ns, 1:np)
+      offset = offset + np
+    end if
+    if(allocated(chunks(ic)%lam)) deallocate(chunks(ic)%lam)
+    if(allocated(chunks(ic)%sigs)) deallocate(chunks(ic)%sigs)
+  end do
+  deallocate(chunks)
+
   open(99,file=ouf,status='unknown',iostat=iovar,iomsg=iomsg_buf)
   if(iovar /= 0) then
     call fatal_error('Error in task1: Cannot open ' // trim(ouf) // ': ' // trim(iomsg_buf))
   end if
-  lam = lam0
-  nlam = 0
-  do while(lam <= lam1)
-    call getrelsingval(lam,sigs(1:ns))
-    call free_memory
-    write(*,fm1) lam,sigs(1)
-    write(99,fm2) lam,sigs(1:ns)
-    if(bisec) then
-      nlam = nlam+1
-      if(nlam > size(s0,1)) then
-        close(99)
-        call fatal_error('Error in task1: Scan buffer overflow (nlam exceeded allocation).')
-      end if
-      s0(nlam,1) = lam
-      s0(nlam,2) = sigs(1)
-    end if
-    dlam = max(dlam1,sqrt(lam+1)*sigs(1)*dlam2)
-    lam = lam +  dlam
+  do i = 1, ntot
+    write(*,fm1) all_lam(i), all_sigs(1, i)
+    write(99,fm2) all_lam(i), all_sigs(1:ns, i)
   end do
   close(99)
 
   ! search for eigenvalues, if requested
   if(bisec) then
-    !write(*,*) 'Searching for eigenvalues...'
+    ncand = 0
+    do i = 2, ntot - 1
+      if(all_sigs(1, i) < sig0 .and. all_sigs(1, i) < all_sigs(1, i-1) .and. &
+         all_sigs(1, i) < all_sigs(1, i+1)) then
+        ncand = ncand + 1
+      end if
+    end do
+    allocate(cand_idx(ncand), cand_lam(ncand), cand_sigs(ns, ncand))
+    jc = 0
+    do i = 2, ntot - 1
+      if(all_sigs(1, i) < sig0 .and. all_sigs(1, i) < all_sigs(1, i-1) .and. &
+         all_sigs(1, i) < all_sigs(1, i+1)) then
+        jc = jc + 1
+        cand_idx(jc) = i
+      end if
+    end do
+
+!$omp parallel do default(shared) private(jc, i, x1, x2, x3, y1, y2, y3, lam, tmp_sigs, have_sigs) schedule(dynamic, 1)
+    do jc = 1, ncand
+      i = cand_idx(jc)
+      x1 = all_lam(i-1)
+      x2 = all_lam(i)
+      x3 = all_lam(i+1)
+      y1 = all_sigs(1, i-1)
+      y2 = all_sigs(1, i)
+      y3 = all_sigs(1, i+1)
+      have_sigs = .false.
+      call refine_minimum(x1, x2, x3, y1, y2, y3, nbi, ns, lam, tmp_sigs(1:ns), have_sigs, .false., fm1)
+      cand_lam(jc) = lam
+      cand_sigs(1:ns, jc) = tmp_sigs(1:ns)
+    end do
+!$omp end parallel do
+
     open(99,file=ouf2,status='unknown',iostat=iovar,iomsg=iomsg_buf)
     if(iovar /= 0) then
       call fatal_error('Error in task1: Cannot open ' // trim(ouf2) // ': ' // trim(iomsg_buf))
     end if
-    j = 0
-    do i = 2,nlam-1
-      if(s0(i,2)<sig0 .and. s0(i,2)<s0(i-1,2) .and. s0(i,2)<s0(i+1,2)) then
-        x1 = s0(i-1,1)
-        x2 = s0(i,1)
-        x3 = s0(i+1,1)
-        y1 = s0(i-1,2)
-        y2 = s0(i,2)
-        y3 = s0(i+1,2)
-        have_sigs = .false.
-        call refine_minimum(x1, x2, x3, y1, y2, y3, nbi, ns, lam, sigs(1:ns), have_sigs, .true., fm1)
-        j = j+1
-        write(*,'(A,I3,A1)',advance='no') 'Estimated eigenvalue n:o',j,':'
-        write(*,fm1) lam,sigs(1)
-        write(99,fm2) lam,sigs(1:ns)
-      end if
+    do j = 1, ncand
+      write(*,'(A,I3,A1)',advance='no') 'Estimated eigenvalue n:o',j,':'
+      write(*,fm1) cand_lam(j), cand_sigs(1, j)
+      write(99,fm2) cand_lam(j), cand_sigs(1:ns, j)
     end do
     close(99)
-    deallocate(s0)
+    deallocate(cand_idx, cand_lam, cand_sigs)
   end if
+  deallocate(all_lam, all_sigs)
   return
 end subroutine task1
 
@@ -193,7 +256,7 @@ subroutine task2(infile,ell1,ell2,ell3,t1,t2,t3,N,nb1,rc,nr, &
 
   real(WP), dimension(:), allocatable :: lams
   real(WP) :: lam
-  integer :: ilam,i0,nlam,iovar
+  integer :: ilam,i0,nlam,iovar,iu_out
   character(len=8) :: ouf
   character(len=200) :: iomsg_buf
   
@@ -233,20 +296,22 @@ subroutine task2(infile,ell1,ell2,ell3,t1,t2,t3,N,nb1,rc,nr, &
   ! initialize the surface
   call init(ell1,ell2,ell3,t1,t2,t3,N,nb1,nr,rc,rtol,atol,tans)
 
+  do ilam = 1, nlam
+    write(*,*) 'lambda = ', lams(ilam)
+  end do
+
+!$omp parallel do default(shared) private(ilam, lam, ouf, iu_out, iovar, iomsg_buf) schedule(dynamic, 1)
   do ilam = 1,nlam
     lam = lams(ilam)
-    write(*,*) 'lambda = ',lam
     write(ouf,'("v.",I4.4)') ilam
-    ! use unformatted output
-    open(99,file=ouf,status='unknown',iostat=iovar,iomsg=iomsg_buf) ! formatted output
+    open(newunit=iu_out,file=ouf,status='unknown',iostat=iovar,iomsg=iomsg_buf)
     if(iovar /= 0) then
       call fatal_error('Error in task2: Cannot open ' // trim(ouf) // ': ' // trim(iomsg_buf))
     end if
-    !open(99,file=ouf,status='unknown',form='unformatted')
-    ! write the eigenvector(s) into a file
-    call writeevec(lam,sig0,nsig,99)
-    close(99)
+    call writeevec(lam,sig0,nsig,iu_out)
+    close(iu_out)
   end do
+!$omp end parallel do
 
   return
 end subroutine task2
@@ -274,7 +339,9 @@ subroutine task3(ell1,ell2,ell3,t1,t2,t3,dlam,N,nb1,rc, &
   integer :: ilam,i0,nlam,iovar
   real(WP) :: x1,x2,x3,y1,y2,y3,lam
   real(WP), dimension(nsig) :: sigs
-  real(WP), dimension(:,:), allocatable :: s0
+  real(WP), dimension(:,:), allocatable :: s0,out_sigs
+  real(WP), dimension(:), allocatable :: out_lam
+  logical, dimension(:), allocatable :: refined
   character(len=100) :: fm1,fm2,my_ouf3,my_ouf2
   character(len=200) :: iomsg_buf
   integer :: i
@@ -360,12 +427,10 @@ subroutine task3(ell1,ell2,ell3,t1,t2,t3,dlam,N,nb1,rc, &
   ! initialize the surface
   call init(ell1,ell2,ell3,t1,t2,t3,N,nb1,nr,rc,rtol,atol,tans)
 
-  ! refine the previous eigenvalues
-  open(99,file=my_ouf3,status='unknown',iostat=iovar,iomsg=iomsg_buf)
-  if(iovar /= 0) then
-    call fatal_error('Error in task3: Cannot open ' // trim(my_ouf3) // ': ' // trim(iomsg_buf))
-  end if
+  allocate(out_lam(nlam), out_sigs(nsig, nlam), refined(nlam))
   write(*,*) 'Improving the eigenvalues...'
+
+!$omp parallel do default(shared) private(i, x1, x2, x3, y1, y2, y3, lam, sigs, have_sigs) schedule(dynamic, 1)
   do i = 1,nlam
     call getrelsingval(s0(3*i-2,1),s0(3*i-2,2:))
     call getrelsingval(s0(3*i-1,1),s0(3*i-1,2:))
@@ -379,18 +444,34 @@ subroutine task3(ell1,ell2,ell3,t1,t2,t3,dlam,N,nb1,rc, &
       y3 = s0(3*i,2)
       sigs(1:nsig) = s0(3*i-1,2:nsig+1)
       have_sigs = .true.
-      call refine_minimum(x1, x2, x3, y1, y2, y3, nbi, nsig, lam, sigs(1:nsig), have_sigs, .true., fm1)
-      write(*,'(A,I3,A1)',advance='no') 'Estimated eigenvalue n:o',i,':'
-      write(*,fm1) lam,sigs(1)
-      write(99,fm2) lam,sigs(1:nsig)
+      call refine_minimum(x1, x2, x3, y1, y2, y3, nbi, nsig, lam, sigs(1:nsig), have_sigs, .false., fm1)
+      refined(i) = .true.
+      out_lam(i) = lam
+      out_sigs(1:nsig, i) = sigs(1:nsig)
     else
-      write(*,*) 'Could not refine eigenvalue n:o',i
-      write(99,fm2) s0(3*i-1,1),s0(3*i-1,2:2+nsig-1)
-      cycle
+      refined(i) = .false.
+      out_lam(i) = s0(3*i-1, 1)
+      out_sigs(1:nsig, i) = s0(3*i-1, 2:2+nsig-1)
     end if
   end do
+!$omp end parallel do
+
+  ! refine the previous eigenvalues
+  open(99,file=my_ouf3,status='unknown',iostat=iovar,iomsg=iomsg_buf)
+  if(iovar /= 0) then
+    call fatal_error('Error in task3: Cannot open ' // trim(my_ouf3) // ': ' // trim(iomsg_buf))
+  end if
+  do i = 1, nlam
+    if(refined(i)) then
+      write(*,'(A,I3,A1)',advance='no') 'Estimated eigenvalue n:o',i,':'
+      write(*,fm1) out_lam(i), out_sigs(1, i)
+    else
+      write(*,*) 'Could not refine eigenvalue n:o',i
+    end if
+    write(99,fm2) out_lam(i), out_sigs(1:nsig, i)
+  end do
   close(99)
-  deallocate(s0)
+  deallocate(s0, lams, out_lam, out_sigs, refined)
 
   return
 end subroutine task3
@@ -404,7 +485,7 @@ subroutine task4(infile,ouf4,ell1,ell2,ell3,t1,t2,t3,N,nb1,rc,nr, &
   !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
 
   use params
-  use surface, only : init, writeerror
+  use surface, only : init, compute_error
   implicit none
 
   character(len=*) :: infile
@@ -421,8 +502,9 @@ subroutine task4(infile,ouf4,ell1,ell2,ell3,t1,t2,t3,N,nb1,rc,nr, &
   character(len=100) :: fm1,fm2
 
   real(WP), dimension(:), allocatable :: lams
+  real(WP), dimension(:,:), allocatable :: err_all
   real(WP) :: lam
-  integer :: ilam,i0,nlam,iovar
+  integer :: ilam,i0,nlam,iovar,iu_out
   character(len=8) :: ouf
   character(len=200) :: iomsg_buf
   
@@ -491,16 +573,23 @@ subroutine task4(infile,ouf4,ell1,ell2,ell3,t1,t2,t3,N,nb1,rc,nr, &
   if(present(ilam0)) then
     i0 = ilam0-1
   end if
+  allocate(err_all(nsig, nlam))
+
+!$omp parallel do default(shared) private(ilam) schedule(dynamic, 1)
+  do ilam = 1, nlam
+    call compute_error(lams(ilam), nsig, err_all(:, ilam))
+  end do
+!$omp end parallel do
+
   open(99,file=ouf4,status='unknown',iostat=iovar,iomsg=iomsg_buf)
   if(iovar /= 0) then
     call fatal_error('Error in task4: Cannot open ' // trim(ouf4) // ': ' // trim(iomsg_buf))
   end if
   do ilam = 1,nlam
-    lam = lams(ilam)
-    ! write the errors into the file
-    call writeerror(lam,sig0,nsig,99,fm2)
+    write(99,fm2) lams(ilam), err_all(:, ilam)
   end do
   close(99)
+  deallocate(lams, err_all)
   return
 end subroutine task4
 
@@ -679,5 +768,24 @@ subroutine refine_minimum(x1, x2, x3, y1, y2, y3, nbi, ns, lam_best, sigs_best, 
   lam_best = x
   return
 end subroutine refine_minimum
+
+subroutine grow_scan_chunk(chunk, cap)
+  ! Double the capacity of a scan chunk buffer if adaptive scan exceeds estimate.
+  type(scan_chunk_t), intent(inout) :: chunk
+  integer, intent(inout) :: cap
+  real(WP), dimension(:), allocatable :: new_lam
+  real(WP), dimension(:,:), allocatable :: new_sigs
+  integer :: new_cap, ns
+
+  ns = size(chunk%sigs, 1)
+  new_cap = 2 * cap
+  allocate(new_lam(new_cap), new_sigs(ns, new_cap))
+  new_lam(1:cap) = chunk%lam(1:cap)
+  new_sigs(:, 1:cap) = chunk%sigs(:, 1:cap)
+  call move_alloc(new_lam, chunk%lam)
+  call move_alloc(new_sigs, chunk%sigs)
+  cap = new_cap
+  return
+end subroutine grow_scan_chunk
 
 end module tasks

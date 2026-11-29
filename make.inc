@@ -1,7 +1,7 @@
 #PATH of the gfortran executable
 FC	= gfortran
 # compiler options for optimizing
-OPT	= -funroll-all-loops -O2 -ffree-line-length-none -DMPI=0
+OPT	= -funroll-all-loops -O2 -ffree-line-length-none -fopenmp -DMPI=0
 #OPT2	= -funroll-all-loops -O2
 # for debugging
 #OPT	= -O0 -g -pg -ffree-line-length-none
@@ -14,6 +14,8 @@ OPT	= -funroll-all-loops -O2 -ffree-line-length-none -DMPI=0
 ARCH     = ar
 ARCHFLAGS= cr
 RANLIB   = ranlib
+
+LDFLAGS = -fopenmp
 
 LAPACK_LIB = /opt/homebrew/opt/lapack/lib
 LIBS	= -L$(LAPACK_LIB) -Wl,-rpath,$(LAPACK_LIB) -llapack -lblas
