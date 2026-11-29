@@ -1,6 +1,6 @@
 # Hypermodes Optimization & Error-Handling Report
 
-This report summarizes the bug fixes and four performance/accuracy optimizations implemented across stacked branches off `fa5221d`, together with a detailed audit of numerical and runtime error handling.
+This report summarizes the bug fixes, five performance/accuracy optimizations, runtime and numerical error-handling hardening, and the automated test suite implemented across stacked branches off `fa5221d`.
 
 ---
 
@@ -16,10 +16,13 @@ All timings below are full end-to-end `task = 1` runs on the Bolza surface ([tes
 | **Opt #3**: Direct real `Amatr`/`Bmatr` assembly + precomputed tables | `real-basis-assembly` (`78715a5`) | `30` | `12.51s` | `2.54x` | $\le 5 \times 10^{-11}$ |
 | **Opt #4**: Piecewise Gauss–Legendre boundary quadrature | `gauss-legendre-quadrature` (`9712400`) | `30` | `12.83s` | `2.47x` | $\le 6 \times 10^{-11}$ |
 | **Opt #4** (tuned `nb1`) | `gauss-legendre-quadrature` (`9712400`) | `22` | `9.85s` | `3.22x` | Identical to `nb1=30` (15 digits) |
-| **Opt #4** (recommended `nb1`) | `gauss-legendre-quadrature` (`9712400`) | **`20`** | **`9.10s`** | **`3.49x`** | $\le 1 \times 10^{-13}$ vs `nb1=30` |
+| **Opt #4** (recommended `nb1`) | `gauss-legendre-quadrature` (`9712400`) | `20` | `9.10s` | `3.49x` | $\le 1 \times 10^{-13}$ vs `nb1=30` |
+| **Opt #5a**: Brent parabolic minimization on $\sigma_1(\lambda)^2$ (1 thread) | `min-finding-load-balance` (`0da4d2b` / `8d404a4`) | `20` | `8.33s` | `3.81x` | $\le 5 \times 10^{-11}$ vs ref ($\le 1 \times 10^{-12}$ on $1\text{–}3$) |
+| **Opt #5b**: + Thread-safe assembly & OpenMP dynamic scheduling (8 threads) | `min-finding-load-balance` (`8d404a4`) | **`20`** | **`1.82s`** | **`17.4x`** | Identical to 1-thread run ($\le 1 \times 10^{-13}$) |
 
 > [!NOTE]
-> All 6 Bolza eigenvalues (`3.838887258843`, `5.353601341189`, `8.24955481520`, `14.7262167878`, `15.0489161333`, `18.6588196273`) and multiplicities (`3, 4, 2, 4, 3, 3`) agree with [test/eig.000](test/eig.000) across every stage, and `task = 2` (eigenvectors) and `task = 4` (a posteriori error bounds) were verified on `qr-svd-compression`, `real-basis-assembly`, and `gauss-legendre-quadrature`.
+> - All 6 Bolza eigenvalues (`3.838887258843`, `5.353601341189`, `8.24955481520`, `14.7262167878`, `15.0489161333`, `18.6588196273`) and multiplicities (`3, 4, 2, 4, 3, 3`) agree with [test/eig.000](test/eig.000) across every stage, and `task = 2` (eigenvectors), `task = 3` (refinement), `task = 4` (a posteriori error bounds), and `task = 5` (eigenfunction plots) are verified automatically in [tests/test_cli.py](tests/test_cli.py).
+> - With fine stepping (`dlam2 = 0.1`, `1444–1460` scan points on `N = 35, nb1 = 20, nr = 10`), **Opt #5b** cuts wall time from `29.18s` (1 thread) to `6.24s` (8 threads, **4.68$\times$** speedup).
 
 ---
 
@@ -66,6 +69,23 @@ Before optimizing, blocking correctness and build issues were resolved:
   - Non-trivial twist (`t1 = 0.27, t2 = 0.13, t3 = 0.37, lam = 3.0`): `nb1 = 30` and `nb1 = 40` agree to $\sim 10^{-9}$, eliminating the $\sim 10^{-4}$ Simpson discontinuity error.
   - Bolza `nb1` sweep: `nb1 = 22` (`132` pts, `9.85s`) matches `nb1 = 30` (`180` pts, `12.83s`) to all 15 digits; **`nb1 = 20`** (`120` pts, **`9.10s`**) agrees to $\le 10^{-13}$ (and matches `task = 4` `error_estimates` to 3–4 digits); `nb1 = 12` (`72` pts, `34.06s`) breaks down because `nb < 2*N` under-determines the boundary system and produces spurious `~1e-15` singular values.
 
+### 2.6 Optimization #5: Brent Parabolic Minimization & OpenMP Dynamic Load Balancing (`0da4d2b`, `8d404a4`)
+- **What changed** ([util.f90](util.f90), [linalg.f90](linalg.f90), [surface.f90](surface.f90), [tasks.f90](tasks.f90), [make.inc](make.inc), [make.inc_homebrew](make.inc_homebrew)):
+  - Added `brent_min_step` in [util.f90](util.f90) (safeguarded 1973 Brent parabolic interpolation with golden-section fallback) and extracted shared `refine_minimum` in [tasks.f90](tasks.f90) minimizing $\sigma_1(\lambda)^2$ with `tol1 = 4.0_wp * eps * max(one, abs(x))` using 1 evaluation per iteration (eliminating the 2-eval regula-falsi trial and redundant post-loop evaluation in `task1` and `task3`).
+  - Made LAPACK scratch buffers `threadprivate` in [linalg.f90](linalg.f90).
+  - Refactored [surface.f90](surface.f90) to precompute `sympl`/`dsympl` once in `init`, replaced shared assembly buffers with stack/local-buffer `getAB_local(lam, Amatr_loc, Bmatr_loc, nrms_loc)`, updated `getrelsingval`, `writeevec`, and `plot` accordingly, and extracted thread-safe `compute_error`.
+  - Enabled OpenMP `schedule(dynamic, 1)` across `task1` (chunked $\lambda$ scans + parallel candidate refinement), `task2` (using `open(newunit=...)`), `task3`, and `task4`, guarding `use omp_lib` with `!$` so non-OpenMP builds continue to work. Enabled `-fopenmp` in [make.inc](make.inc) and [make.inc_homebrew](make.inc_homebrew).
+- **Verification**:
+  - Bolza `task = 1` (`N = 35, nb1 = 20, nr = 10, dlam2 = 0.5`): 1-thread wall time dropped from `9.10s` to `8.329s` (`382` scan pts; refinement evals roughly halved), and 8-thread OpenMP cut wall time to **`1.820s`** (`398` scan pts, **4.58$\times$** parallel speedup; **17.4$\times$** cumulative vs `31.75s`), with matching eigenvalues (`<= 1e-13`).
+  - Non-OpenMP compatibility build (`make OPT="-O2 -ffree-line-length-none -DMPI=0" LDFLAGS=""`) compiled cleanly and passed all 9 unit tests.
+
+### 2.7 Automated Test Suite (`3183643`, extended in `0da4d2b` & `8d404a4`)
+- **What changed** ([tests/test_harness.f90](tests/test_harness.f90), [tests/test_unit.f90](tests/test_unit.f90), [tests/test_cli.py](tests/test_cli.py), [Makefile](Makefile), [.gitignore](.gitignore), [README.md](README.md)):
+  - Added a zero-dependency Fortran test harness + 9 module unit tests (`util::gauss_legendre`, `util::sort`, `util::brent_min_step`, `fermi` coordinates/project/dist, `basis` analytic/`Wronskian`/`ierr`/`fz_both_real`, `linalg::qr0`/`qr_r`/`rlinsolve`, `linalg::subspace_svd` fast and `m1 < n` paths, `surface` Bolza ground-state multiplicity + 8-point serial-vs-OpenMP parity) executed in `mktemp -d` via `make test-unit`.
+  - Added 9 stdlib-only Python `unittest` integration tests (`make test-cli`) covering `task = 1..5`, twisted surfaces, invalid namelists/parameters, missing/empty eigenvalue files, and `stderr` warnings.
+- **Verification**:
+  - `make clean && make && make test` passes `9 / 9` Fortran unit tests and `9 / 9` Python CLI tests (`4.55s`, down from `15.19s` prior to Opt #5b).
+
 ---
 
 ## 3. Error Handling & Numerical Error Control Audit
@@ -78,24 +98,24 @@ Because `hypermodes` targets **certified/rigorous spectral computations** (high-
 3. **Hardened ODE error control in `basis.f90`**: replaced `DLSODA` (which crashed at $\lambda = 0, m = 35$ with `MXSTEP`) with Taylor error monitoring on **both** function values and derivatives (`max(|b(P)|+|b(P-1)|, P|b(P)|+(P-1)|b(P-1)|)/scale <= tol`), an analyticity-radius step cap ($0.4\sqrt{1+r^2}$), and an anti-cancellation guard (`max |b(k)| <= 16 * scale`).
 4. **Eliminated quadrature jump/parity errors**: removed the $O(h)$ even-node Simpson endpoint error and the $O(h)$ discontinuity error across twisted cuffs via `build_gl_panels`.
 5. **Diagnosed floating-point exception (FPE) flags**: compiling with `-O0 -g -fbacktrace -ffpe-trap=invalid,zero` confirmed that the `IEEE_INVALID_FLAG` and `IEEE_DIVIDE_BY_ZERO` warnings seen during runs originate inside Homebrew Reference LAPACK's `DGESDD` ([linalg.f90:424-425](linalg.f90#L424-L425)), not in `hypermodes`' Fortran code (which only triggers benign `IEEE_UNDERFLOW_FLAG` in high-$m$ tails).
+6. **Hardened runtime & numerical error handling (`303c921`, `eeb846d`)**:
+   - Added centralized `fatal_error(msg)` in [params.f90](params.f90) writing to `iso_fortran_env::error_unit` and exiting via `error stop 1`, replacing plain `stop` error exits across all modules.
+   - Added `max_steps = 100000`, step-floor (`h <= 1e-13` with `.not. (err <= tol)`), and parameter validation with optional `ierr` in `rfun_taylor_sorted`/`rfun_both_sorted`, propagated out of OpenMP loops via `reduction(max:ierr_any)` in [basis.f90](basis.f90) and [surface.f90](surface.f90).
+   - Checked `converged` in `gauss_legendre` ([util.f90](util.f90)), checked `info /= 0` on all LAPACK `lwork = -1` workspace queries and calls plus zero-diagonal/norm guards in `rlinsolver`/`rlinsolvec`/`qr0r` ([linalg.f90](linalg.f90), [linalg_nolapack.f90](linalg_nolapack.f90)).
+   - Added namelist validation in [main.F90](main.F90) (`ell_i > 0`, `N >= 0`, `nb1 >= 2`, `nr >= 2`, `rtol > 0`, `atol >= 0`, `nsig >= 1`, `dlam1 > 0`, `dl > 0`, nonzero exit on unknown `task`), `iostat`/`iomsg` file checks across [main.F90](main.F90), [tasks.f90](tasks.f90), and [surface.f90](surface.f90), `n1 >= n2` check + `nb1 <= N/2` warning in `surface::init`, `s0` bounds guard in `task1`, `isig == 0` warnings + `symplform`/`esigs` guards + stabilized `deltalam` in `writeevec`/`plot`, and `nr`-point Gauss–Legendre radial normalization (`rp`, `wrp`) in `surface.f90` (`eeb846d`).
 
-### 3.2 Remaining Error-Handling Gaps & Hardening Recommendations
+### 3.2 Remaining Error-Handling Gaps
 
-| Priority | Location | Gap / Risk | Recommended Fix |
+| Priority | Location | Remaining Gap / Risk | Suggested Future Fix |
 | :---: | :--- | :--- | :--- |
-| **High** | [basis.f90:478-479](basis.f90#L478-L479) | **Silent step-floor acceptance**: `if (... .or. h <= 1.0e-13_wp) exit` accepts a step even when `err > tol` if `h` hits `1e-13`, with no warning or status flag. | Return an `ierr` flag (or increment a module/out counter + emit a warning when `err > tol` on exit) and abort if step count exceeds a safety bound or tolerance is missed. |
-| **High** | [surface.f90:193-224](surface.f90#L193-L224) | **Under-resolved `nb1` allowed silently**: `nb1 = 12` at `N = 35` yields `nb = 72` boundary nodes for `2N+1 = 71` angular modes per parity, causing rank deficiency and spurious `~1e-15` singular values. | Enforce `if (nb1 <= N/2)` (or `nb < 2*(2*N+1)/3` per cuff) with a clear error message/warning in `surface::init` (matching [README.md:57](README.md#L57)). |
-| **High** | [linalg.f90:371-381](linalg.f90#L371-L381), [275-279](linalg.f90#L275-L279), [1142-1159](linalg.f90#L1142-L1159) | **Unchecked LAPACK `lwork = -1` queries, `info < 0` in `qr_r`, and unguarded `rlinsolver`**: `subspace_svd` doesn't check `info` on `lwork = -1` queries; `qr_r` checks `info < 0` instead of `info /= 0`; `rlinsolver`/`rlinsolvec` divide by `R(j,j)` with no zero/near-zero check. | Check `info /= 0` on all LAPACK workspace queries and calls; check `abs(R(j,j)) <= beta/eps` (or return `info`) in `rlinsolver`/`rlinsolvec` and verify `Rmat` conditioning before back-substitution. |
-| **High** | [surface.f90:871-914](surface.f90#L871-L914), [1106-1149](surface.f90#L1106-L1149) | **Unguarded divisions in Green's normalization (`writeevec`, `plot`)**: divides by `normconst = sqrt(abs(symplform))` and `sqrt(esigs(i))` without checking `symplform > 0` or `esigs(i) > 0`; `esigs` also isn't guaranteed positive if `minner` is poorly conditioned when `sig0` is set too large. | Validate `symplform > tiny` and `esigs(i) > 0` (aborting or warning if `sig0` pulled in non-eigenmodes), and replace one-sided forward $\Delta\lambda$ difference with a central difference $(\lambda \pm \Delta\lambda)$ or warn if `deltalam` hits floor/overflow. |
-| **Med** | [util.f90:533-547](util.f90#L533-L547) | **Silent Newton non-convergence in `gauss_legendre`**: exits `do iter = 1, 50` without checking whether `abs(z - z1) <= tol` was actually reached. | Track a `converged` logical and fail loudly if Newton fails to converge within 50 iterations. |
-| **Med** | All `stop` / `open` / `read` calls ([tasks.f90](tasks.f90), [main.F90](main.F90), etc.) | **Exit code 0 on fatal errors & unchecked file I/O**: plain `stop` writes to `stdout` and may exit `0` or hang peer ranks under `-DMPI=1`; file `open`/`read` calls (except `tasks.f90:330`) lack `iostat`/`iomsg`. | Use Fortran 2008 `error stop 1` (or a central `fatal_error(msg)` helper writing to `iso_fortran_env::error_unit` and calling `MPI_ABORT` when `MPI == 1`), and check `iostat`/`iomsg` on all `open`/`read` calls (including `input.dat`). |
-| **Med** | [surface.f90:994](surface.f90#L994), [699-705](surface.f90#L699-L705) | **Incomplete error budget in `task = 4` (`writeerror`) & `rp` spline integration**: `writeerror` uses the boundary-residual formula only (omitting quadrature discretization error, ODE `rtol` residual, and rounding error), and `rp` uses uniform nodes + cubic spline while boundary segments now use Gauss–Legendre. | Switch the radial normalization integral over $[0, r_c]$ in `genpoints`/`getAB` from uniform `rp` + `fderiv` to Gauss–Legendre (removing `spline` overhead too), and add quadrature/ODE residual terms + condition-number diagnostics to `writeerror` as noted in [README.md:149](README.md#L149). |
-| **Low** | [surface.f90:204-205](surface.f90#L204-L205), [tasks.f90:23-28](tasks.f90#L23-L28), [main.F90:47-54](main.F90#L47-L54) | **Dead/unused parameters & global variables**: `Lp` in `input` namelist, `lam1_`/`ode_method_` in `init`, `isav`/`rsav`/`lsav`/`csav` in `tasks`, and `u` in `writeevec` are unused; `input.dat` silently falls back to Bolza defaults if missing without checking typos or invalid ranges (`lam1 < lam0`, `dlam1 <= 0`, `nb1 < 2`). | Validate all namelist parameters in `main.F90` (`ell_i > 0`, `N >= 0`, `nb1 >= 2`, `nr >= 2`, `lam1 >= lam0`, `dlam1 > 0`, `rtol > 0`) and remove dead variables. |
+| **Med** | [surface.f90](surface.f90) (`compute_error`) | **Incomplete error budget in `task = 4`**: `compute_error` uses only the boundary-residual quasimode formula (omitting quadrature discretization error, ODE `rtol` residual, and rounding error) and uses forward $\Delta\lambda$ finite differences in Green's normalization (`writeevec`/`plot`). | Add quadrature/ODE residual terms + condition-number diagnostics to `compute_error` ([README.md:149](README.md#L149)), and evaluate a central difference $(\lambda \pm \Delta\lambda)$ if higher eigenvector accuracy is needed. |
+| **Med** | [main.F90](main.F90), [params.f90](params.f90) | **MPI error abort & static interval splitting (`-DMPI=1`)**: `error stop 1` handles serial runs cleanly, but `-DMPI=1` builds were not tested with `MPI_Abort` and still split $[\lambda_0, \lambda_1]$ statically across MPI ranks. | Hook `MPI_Abort` on rank failures when `MPI == 1` and add dynamic MPI work distribution alongside OpenMP. |
+| **Low** | [surface.f90](surface.f90), [tasks.f90](tasks.f90), [main.F90](main.F90) | **Legacy unused variables**: `Lp` in `input` namelist, `lam1_`/`ode_method_` in `init`, and `isav`/`rsav`/`lsav`/`csav` in `tasks` remain unused. | Remove unused legacy globals during any future derived-type cleanup. |
 
 ---
 
 ## 4. Recommended Next Steps
 
-1. **Harden error handling** (addressing the High/Medium items in Section 3.2 — especially `fatal_error` with `error stop 1` / `MPI_ABORT`, `rfun_taylor_sorted` status reporting, `gauss_legendre` convergence check, `nb1` validation, `rlinsolver`/`symplform` guards, and switching `rp` normalization to Gauss–Legendre).
-2. **Finish remaining low-risk optimizations** from [ARCHITECTURE.md](ARCHITECTURE.md): link `-framework Accelerate` (or OpenBLAS) for multi-threaded BLAS/LAPACK and upgrade regula-falsi in `task1`/`task3` to inverse parabolic interpolation on $\sigma_1(\lambda)^2$.
-3. **Generalize to genus $g \ge 3$** using the multi-chart `surface_t` / `chart_t` / `seam_t` architecture outlined in [ARCHITECTURE.md](ARCHITECTURE.md#L166-L246).
+1. **Link tuned BLAS/LAPACK**: switch [make.inc](make.inc) / [make.inc_homebrew](make.inc_homebrew) from Reference LAPACK/BLAS to `-framework Accelerate` (or OpenBLAS) for faster `DGEQRF`/`DGESDD` on larger $N$.
+2. **Exploit discrete symmetries (Opt #6)**: split the basis by the hyperelliptic involution (and reflection symmetries when $\tau_i \in \{0, \frac{1}{2}\}$) as outlined in [ARCHITECTURE.md](ARCHITECTURE.md#L120-L122).
+3. **Generalize to genus $g \ge 3$** using the multi-chart `surface_t` / `chart_t` / `seam_t` architecture outlined in [ARCHITECTURE.md](ARCHITECTURE.md#L140-L196).
