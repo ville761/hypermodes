@@ -504,6 +504,53 @@ return
 end subroutine spline
 !EOC
 
+subroutine gauss_legendre(n, x, w)
+  ! Compute n-point Gauss-Legendre nodes x(1:n) in (-1, 1) (ascending order)
+  ! and quadrature weights w(1:n) via Newton-Raphson on P_n(x).
+  integer, intent(in) :: n
+  real(WP), dimension(:), intent(out) :: x, w
+  integer :: m, i, j, iter
+  real(WP) :: z, z1, p1, p2, p3, pp, tol
+
+  if(n < 1) then
+    write(*,*) 'Error in gauss_legendre: n must be >= 1.'
+    stop
+  end if
+  if(size(x) < n .or. size(w) < n) then
+    write(*,*) 'Error in gauss_legendre: Output array too small.'
+    stop
+  end if
+  if(n == 1) then
+    x(1) = zero
+    w(1) = two
+    return
+  end if
+
+  tol = 4.0_wp * eps
+  m = (n + 1) / 2
+  do i = 1, m
+    z = cos(pi * (real(i, wp) - 0.25_wp) / (real(n, wp) + 0.5_wp))
+    do iter = 1, 50
+      p1 = one
+      p2 = zero
+      do j = 1, n
+        p3 = p2
+        p2 = p1
+        p1 = ((two * real(j, wp) - one) * z * p2 - (real(j, wp) - one) * p3) / real(j, wp)
+      end do
+      pp = real(n, wp) * (z * p1 - p2) / (z * z - one)
+      z1 = z
+      z = z1 - p1 / pp
+      if(abs(z - z1) <= tol) exit
+    end do
+    x(i) = -z
+    x(n + 1 - i) = z
+    w(i) = two / ((one - z * z) * pp * pp)
+    w(n + 1 - i) = w(i)
+  end do
+  return
+end subroutine gauss_legendre
+
 end module util
 
 

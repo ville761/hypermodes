@@ -159,14 +159,9 @@ module surface
 
   ! Volume of the cylinder of length rc and width ell1
   real(WP) :: Vol
-  ! distance between adjacent point on each boundary segment
-  real(WP) :: h2,h3,hi
 
-  ! weights used in the quadrature formula, see getAmat2
+  ! weights used in the quadrature formula
   real(WP), dimension(:), allocatable :: wi,w2,w3
-
-  ! prefactors of the error formulae for each boundary segment
-  real(WP) :: werr2,werr3,werri
 
   ! auxiliary arrays
   real(WP), dimension(:), allocatable :: fr,gr
@@ -335,15 +330,16 @@ module surface
 
     real(WP) :: a,b,c,short
     complex(WP), dimension(6) :: corners
-    real(WP) :: centres(5), radii(5),s,t3,ds,sides(6),ss,s1,s2
+    real(WP) :: centres(5), radii(5),s,t3,sides(6),ss,s1,s2,b2(3),b3(1)
     real(WP) :: centres2(12), radii2(12), sides2(12)
     complex(WP), dimension(12,2) :: corners2
-    integer :: ib,i,nb0,ii,itwist2,itwist3,j0,j,j1,j2,n2_half,n2_seg,n3_seg,ni_seg
+    integer :: ib,i,nb0,ii,itwist2,itwist3,j0,j,j1,j2
     real(WP) :: v(2),x0,x1,y0,y1,r,t,t0,t1,t2,dr,y2,r0,rmin,r1,x2,r2,rmin2,dt
     real(WP) :: r1c,r2c,t1c,t2c
     complex(WP) :: z,z1c,z2c,z1,z2,z3,z4,cor1,cor2
     logical :: lr1,lr2
     logical, dimension(:), allocatable :: lc
+    real(WP), dimension(:), allocatable :: s2_arr, s3_arr, si_arr
 
     ! Three sides of the hexagon are given by ell1/2, ell2/2 and ell3/2.
     ! Calculate the other sides a, b and c of the hexagon. See theorem 2.4.1 in
@@ -404,15 +400,26 @@ module surface
     ! sides where boundary points are to be generated).
     short = minval(sides(2:4))
 
-    ! Get the number of boundary points to be generated for both left-
-    ! and right-hand side.  Each smooth segment (and each half of segment 2)
-    ! gets an odd number of points (>= 3) as required by composite Simpson's rule.
+    ! Build piecewise Gauss-Legendre nodes and weights on each smooth sub-panel
+    ! of each boundary segment (splitting at reflection/twist discontinuities).
+    if(allocated(w2)) deallocate(w2)
+    if(allocated(w3)) deallocate(w3)
+    if(allocated(wi)) deallocate(wi)
 
-    n2_half = 2*max(1,nint(real(nb1,wp)*sides(4)/short/2.0_wp))+1
-    n2_seg = 2*n2_half
-    n3_seg = 2*max(1,nint(real(nb1,wp)*sides(2)/short))+1
-    ni_seg = 2*max(1,nint(real(nb1,wp)*sides(3)/short/2.0_wp))+1
-    nb = n2_seg + n3_seg + 2*ni_seg
+    b2(1) = sides(4)
+    b2(2) = modulo(-tw2*ell2, ell2)
+    b2(3) = modulo(sides(4) - tw2*ell2, ell2)
+    call build_gl_panels(ell2, b2, nb1, short, s2_arr, w2)
+
+    b3(1) = modulo(-tw3*ell3, ell3)
+    call build_gl_panels(ell3, b3, nb1, short, s3_arr, w3)
+
+    call build_gl_panels(sides(3), b3(1:0), nb1, short, si_arr, wi)
+
+    nzb2 = size(s2_arr)
+    nzb3 = size(s3_arr)
+    nzbi = size(si_arr)
+    nb = nzb2 + nzb3 + 2*nzbi
 
     ! Create the arrays for the boundary points and normal vectors and
     ! the corresponding index arrays. There are two sets of points, one
@@ -450,23 +457,18 @@ module surface
     ! For the second segment, there are two separate halfs, so the
     ! numerical integral over this segment is also evaluated in two
     ! parts. 
-    nb0 = n2_seg
     t0 = angle(corners(5)-centres(4))
-    ds = sides(4)/real(n2_half-1,wp)
-    h2 = ds ! saving the distance between adjacent points
-    nzb2 = 0
-    do ib = 1,nb0
-      if(ib > n2_half) then
-        s = sides(4) + real(ib-n2_half-1,wp)*ds
+    do ib = 1,nzb2
+      s = s2_arr(ib)
+      if(s > sides(4)) then
         s1 = max(zero,min(sides(4),ell2-s))
         lr1 = .true.
       else
-        s = real(ib-1,wp)*ds
         s1 = max(zero,min(sides(4),s))
         lr1 = .false.
       end if
       ss = modulo(tw2*ell2+s,ell2) ! this parameter determines zb_l
-      if(ss > sides(4) .or. (ib > n2_half .and. abs(ss-sides(4)) <= 10.0_wp*eps*ell2)) then
+      if(ss > sides(4)) then
         s2 = max(zero,min(sides(4),ell2-ss))
         lr2 = .true.
       else
@@ -494,8 +496,7 @@ module surface
       if(lr2) then
         call reflect_p(centres(4),radii(4),zb_l(ib),normals_l(ib,:),tangents_l(ib,:))
       end if
-      nzb2 = nzb2+1
-      izb2(nzb2) = ib
+      izb2(ib) = ib
     end do
     i = nzb2
     lb2 = ell2 ! length of this segment
@@ -504,14 +505,9 @@ module surface
     ! this segment is the 2nd side of the hexagon, and the other half is its
     ! reflection. A second set of points with twisting is also generated.
     ! Here, one should note that ell2 = 2*sides(4) and ell3 = 2*sides(2).
-    nb0 = n3_seg ! this is an odd number >= 3
-    !print *,'nb3 = ',nb0
     t0 = angle(corners(3)-centres(2))
-    ds = ell3/real(nb0-1,wp)
-    h3 = ds ! saving the distance between adjacent points
-    nzb3 = 0
-    do ib = i+1,i+nb0
-      s = real(ib-i-1,wp)*ds
+    do ib = i+1,i+nzb3
+      s = s3_arr(ib-i)
       ss = modulo(tw3*ell3+s,ell3) ! this parameter determines zb_l
       if(s > sides(2)) then
         s1 = max(zero,min(sides(2),ell3-s))
@@ -546,21 +542,16 @@ module surface
       if(lr2) then
         call reflect_p(centres(2),radii(2),zb_l(ib),normals_l(ib,:),tangents_l(ib,:))
       end if
-      nzb3 = nzb3+1
-      izb3(nzb3) = ib
+      izb3(ib-i) = ib
     end do
     i = i+nzb3
     lb3 = ell3 ! length of this segment
 
     ! Generate points on the 3rd side of the hexagon.  This side will be
     ! identified with its reflection, to make a Y-piece.
-    nb0 = ni_seg
     t1 = angle(corners(4)-centres(3))
-    ds = sides(3)/real(nb0-1,wp)
-    hi = ds ! saving the distance between adjacent points
-    nzbi = 0
-    do ib = i+1,i+nb0
-      s = real(ib-i-1,wp)*ds
+    do ib = i+1,i+nzbi
+      s = si_arr(ib-i)
       t2 = 2.0_wp*atan(exp(s)*tan(t1/2.0_wp))
       if(t2 < 0.0_wp) t2 = t2+pi
       ! points and vectors on the right-hand side
@@ -573,11 +564,11 @@ module surface
       zb_l(ib) = zb_r(ib)
       normals_l(ib,:) = normals_r(ib,:)
       tangents_l(ib,:) = tangents_r(ib,:)
-      nzbi = nzbi+1
-      izbi(nzbi) = ib
+      izbi(ib-i) = ib
     end do
-    i = i+nb0
+    i = i+nzbi
     lbi = sides(3) ! length of this segment
+    deallocate(s2_arr, s3_arr, si_arr)
 
     ! Reflect these points and vectors.
     nb0 = nzbi
@@ -704,41 +695,71 @@ module surface
     ! allocate the arrays used in the spline integration
     allocate(fr(nr),gr(nr),cf(3,nr))
 
-    ! Set the composite Simpson weights once for all boundary segments
-    if(allocated(w2)) deallocate(w2)
-    if(allocated(w3)) deallocate(w3)
-    if(allocated(wi)) deallocate(wi)
-    allocate(w2(nzb2),w3(nzb3),wi(nzbi))
-
-    wi(1) = one
-    wi(nzbi) = one
-    wi(2:nzbi-1:2) = 4.0_wp
-    wi(3:nzbi-2:2) = 2.0_wp
-    wi = hi*wi/3.0_wp
-
-    w3(1) = one
-    w3(nzb3) = one
-    w3(2:nzb3-1:2) = 4.0_wp
-    w3(3:nzb3-2:2) = 2.0_wp
-    w3 = h3*w3/3.0_wp
-
-    w2(1) = one
-    w2(n2_half) = one
-    w2(2:n2_half-1:2) = 4.0_wp
-    w2(3:n2_half-2:2) = 2.0_wp
-    w2(n2_half+1) = one
-    w2(nzb2) = one
-    w2(n2_half+2:nzb2-1:2) = 4.0_wp
-    w2(n2_half+3:nzb2-2:2) = 2.0_wp
-    w2 = h2*w2/3.0_wp
-
-    ! save the prefactors for the errors of the Simpson rule
-    werr2 = h2**4/180.0_wp*lb2
-    werr3 = h3**4/180.0_wp*lb3
-    werri = hi**4/180.0_wp*lbi
-
     return
   end subroutine genpoints
+
+  subroutine build_gl_panels(L, breaks, nb1_in, short_len, s_out, w_out)
+    ! Partition [0, L] at any interior breakpoints in breaks(:), and populate
+    ! s_out(:) and w_out(:) with composite Gauss-Legendre nodes and weights.
+    use util, only : sort, gauss_legendre
+    real(WP), intent(in) :: L, short_len
+    real(WP), dimension(:), intent(in) :: breaks
+    integer, intent(in) :: nb1_in
+    real(WP), dimension(:), allocatable, intent(out) :: s_out, w_out
+
+    real(WP), dimension(:), allocatable :: raw, sorted, panels, xg, wg
+    integer, dimension(:), allocatable :: ix
+    integer :: nraw, npan, ntot, k, np, idx
+    real(WP) :: tol, dL, mid, half_len
+
+    tol = 100.0_wp * eps * L
+    nraw = 2 + size(breaks)
+    allocate(raw(nraw), sorted(nraw), ix(nraw), panels(nraw))
+    raw(1) = zero
+    raw(2) = L
+    do k = 1, size(breaks)
+      if(breaks(k) > tol .and. breaks(k) < L - tol) then
+        raw(2 + k) = breaks(k)
+      else
+        raw(2 + k) = zero
+      end if
+    end do
+    call sort(raw, sorted, ix)
+
+    npan = 1
+    panels(1) = sorted(1)
+    do k = 2, nraw
+      if(sorted(k) - panels(npan) > tol) then
+        npan = npan + 1
+        panels(npan) = sorted(k)
+      end if
+    end do
+
+    ntot = 0
+    do k = 1, npan - 1
+      dL = panels(k + 1) - panels(k)
+      np = max(2, nint(real(nb1_in, wp) * dL / short_len))
+      ntot = ntot + np
+    end do
+
+    allocate(s_out(ntot), w_out(ntot))
+    idx = 0
+    do k = 1, npan - 1
+      dL = panels(k + 1) - panels(k)
+      np = max(2, nint(real(nb1_in, wp) * dL / short_len))
+      allocate(xg(np), wg(np))
+      call gauss_legendre(np, xg, wg)
+      mid = 0.5_wp * (panels(k) + panels(k + 1))
+      half_len = 0.5_wp * dL
+      s_out(idx + 1 : idx + np) = mid + half_len * xg
+      w_out(idx + 1 : idx + np) = half_len * wg
+      idx = idx + np
+      deallocate(xg, wg)
+    end do
+
+    deallocate(raw, sorted, ix, panels)
+    return
+  end subroutine build_gl_panels
 
   subroutine getrelsingval(lam,sig)
     ! Calculate the subspace angle sigs(1) and the following singular
