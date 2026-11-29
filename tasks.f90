@@ -52,13 +52,17 @@ subroutine task1(ell1,ell2,ell3,t1,t2,t3,N,lam0,lam1,dlam1,dlam2,nb1,ouf,rc, &
   real(WP), dimension(nsmax) :: sigs
   real(WP), dimension(:,:), allocatable :: s0
   character(len=100) :: fm1,fm2
-  integer :: i,j,it,ns,nlam
+  character(len=200) :: iomsg_buf
+  integer :: i,j,it,ns,nlam,iovar
 
   !write(*,*) 'precision = ',prec
   !write(*,*) 'epsilon   = ',eps
   !write(*,*) 'tiny   = ',beta
   !write(*,*) 'huge   = ',inf
 
+  if(dlam1 <= zero .or. lam1 < lam0 .or. dlam2 < zero) then
+    call fatal_error('Error in task1: Invalid lambda range or step parameters.')
+  end if
   ns = nsig
   if(nsig < 1) then
     ns = 1
@@ -103,11 +107,14 @@ subroutine task1(ell1,ell2,ell3,t1,t2,t3,N,lam0,lam1,dlam1,dlam2,nb1,ouf,rc, &
   ! create an array for the data
   if(bisec) then
     dlam = dlam1
-    nlam = ceiling((lam1-lam0)/dlam)+1
+    nlam = ceiling((lam1-lam0)/dlam)+2
     allocate(s0(nlam,2))
   end if
     
-  open(99,file=ouf,status='unknown')
+  open(99,file=ouf,status='unknown',iostat=iovar,iomsg=iomsg_buf)
+  if(iovar /= 0) then
+    call fatal_error('Error in task1: Cannot open ' // trim(ouf) // ': ' // trim(iomsg_buf))
+  end if
   lam = lam0
   nlam = 0
   do while(lam <= lam1)
@@ -117,6 +124,10 @@ subroutine task1(ell1,ell2,ell3,t1,t2,t3,N,lam0,lam1,dlam1,dlam2,nb1,ouf,rc, &
     write(99,fm2) lam,sigs(1:ns)
     if(bisec) then
       nlam = nlam+1
+      if(nlam > size(s0,1)) then
+        close(99)
+        call fatal_error('Error in task1: Scan buffer overflow (nlam exceeded allocation).')
+      end if
       s0(nlam,1) = lam
       s0(nlam,2) = sigs(1)
     end if
@@ -128,7 +139,10 @@ subroutine task1(ell1,ell2,ell3,t1,t2,t3,N,lam0,lam1,dlam1,dlam2,nb1,ouf,rc, &
   ! search for eigenvalues, if requested
   if(bisec) then
     !write(*,*) 'Searching for eigenvalues...'
-    open(99,file=ouf2,status='unknown')
+    open(99,file=ouf2,status='unknown',iostat=iovar,iomsg=iomsg_buf)
+    if(iovar /= 0) then
+      call fatal_error('Error in task1: Cannot open ' // trim(ouf2) // ': ' // trim(iomsg_buf))
+    end if
     j = 0
     do i = 2,nlam-1
       if(s0(i,2)<sig0 .and. s0(i,2)<s0(i-1,2) .and. s0(i,2)<s0(i+1,2)) then
@@ -211,25 +225,40 @@ subroutine task2(infile,ell1,ell2,ell3,t1,t2,t3,N,nb1,rc,nr, &
 
   real(WP), dimension(:), allocatable :: lams
   real(WP) :: lam
-  integer :: ilam,i0,nlam
+  integer :: ilam,i0,nlam,iovar
   character(len=8) :: ouf
+  character(len=200) :: iomsg_buf
   
   ! read the eigenvalues from the given file
-  open(99,file=infile,status='old')
+  open(99,file=infile,status='old',iostat=iovar,iomsg=iomsg_buf)
+  if(iovar /= 0) then
+    call fatal_error('Error in task2: Cannot open ' // trim(infile) // ': ' // trim(iomsg_buf))
+  end if
   nlam = 0
   do
-    read(99,*,end=1) 
+    read(99,*,iostat=iovar,iomsg=iomsg_buf)
+    if(iovar < 0) exit
+    if(iovar > 0) then
+      close(99)
+      call fatal_error('Error in task2: Failed scanning ' // trim(infile) // ': ' // trim(iomsg_buf))
+    end if
     nlam = nlam+1
   end do
-1 close(99)
+  close(99)
   if(nlam <= 0) then
-    write(*,*) 'Error in task2: Wrong values of nlam.',nlam
-    stop
+    call fatal_error('Error in task2: No eigenvalues found in ' // trim(infile) // '.')
   end if
   allocate(lams(nlam))
-  open(99,file=infile,status='old')
+  open(99,file=infile,status='old',iostat=iovar,iomsg=iomsg_buf)
+  if(iovar /= 0) then
+    call fatal_error('Error in task2: Cannot reopen ' // trim(infile) // ': ' // trim(iomsg_buf))
+  end if
   do ilam = 1,nlam
-    read(99,*) lams(ilam)
+    read(99,*,iostat=iovar,iomsg=iomsg_buf) lams(ilam)
+    if(iovar /= 0) then
+      close(99)
+      call fatal_error('Error in task2: Failed reading eigenvalue from ' // trim(infile) // ': ' // trim(iomsg_buf))
+    end if
   end do
   close(99)
 
@@ -241,7 +270,10 @@ subroutine task2(infile,ell1,ell2,ell3,t1,t2,t3,N,nb1,rc,nr, &
     write(*,*) 'lambda = ',lam
     write(ouf,'("v.",I4.4)') ilam
     ! use unformatted output
-    open(99,file=ouf,status='unknown') ! formatted output
+    open(99,file=ouf,status='unknown',iostat=iovar,iomsg=iomsg_buf) ! formatted output
+    if(iovar /= 0) then
+      call fatal_error('Error in task2: Cannot open ' // trim(ouf) // ': ' // trim(iomsg_buf))
+    end if
     !open(99,file=ouf,status='unknown',form='unformatted')
     ! write the eigenvector(s) into a file
     call writeevec(lam,sig0,nsig,99)
@@ -276,11 +308,15 @@ subroutine task3(ell1,ell2,ell3,t1,t2,t3,dlam,N,nb1,rc, &
   real(WP), dimension(nsig) :: sigs
   real(WP), dimension(:,:), allocatable :: s0
   character(len=100) :: fm1,fm2,my_ouf3,my_ouf2
+  character(len=200) :: iomsg_buf
   integer :: i,j,it
   integer :: my_nlam,nlam1,nlam2,ilam2
   integer :: ierr,my_id,nthreads
   character(len=3) :: cid
 
+  if(nsig < 1 .or. dlam <= zero .or. nbi < 1) then
+    call fatal_error('Error in task3: Invalid nsig, dlam, or nbi.')
+  end if
   my_id=0
   nthreads=1
   ! output formats
@@ -311,32 +347,42 @@ subroutine task3(ell1,ell2,ell3,t1,t2,t3,dlam,N,nb1,rc, &
   write(cid,'(I3.3)') my_id
   my_ouf2 = trim(ouf2) // '.' // cid
   my_ouf3 = trim(ouf3) // '.' // cid
-  open(99,file=my_ouf2,status='old')
+  open(99,file=my_ouf2,status='old',iostat=iovar,iomsg=iomsg_buf)
+  if(iovar /= 0) then
+    call fatal_error('Error in task3: Cannot open ' // trim(my_ouf2) // ': ' // trim(iomsg_buf))
+  end if
   nlam = 0
   do
-    read(99,*,end=2) 
+    read(99,*,iostat=iovar,iomsg=iomsg_buf)
+    if(iovar < 0) exit
+    if(iovar > 0) then
+      close(99)
+      call fatal_error('Error in task3: Failed scanning ' // trim(my_ouf2) // ': ' // trim(iomsg_buf))
+    end if
     nlam = nlam+1
   end do
-2 close(99)
+  close(99)
   if(nlam <= 0) then
-    write(*,*) 'Error in task3: Wrong values of nlam.',nlam
-    stop
+    call fatal_error('Error in task3: No eigenvalues found in ' // trim(my_ouf2) // '.')
   end if
   allocate(lams(nlam))
   allocate(s0(3*nlam,nsig+1))
   s0 = zero
-  open(99,file=my_ouf2,status='old')
+  open(99,file=my_ouf2,status='old',iostat=iovar,iomsg=iomsg_buf)
+  if(iovar /= 0) then
+    call fatal_error('Error in task3: Cannot reopen ' // trim(my_ouf2) // ': ' // trim(iomsg_buf))
+  end if
   do ilam = 1,nlam
-    read(99,*,iostat=iovar) lam
+    read(99,*,iostat=iovar,iomsg=iomsg_buf) lam
+    if(iovar /= 0) then
+      close(99)
+      call fatal_error('Error in task3: Failed reading data from ' // trim(my_ouf2) // ': ' // trim(iomsg_buf))
+    end if
     s0(3*ilam-1,1) = lam
     s0(3*ilam-2,1) = lam-dlam
     s0(3*ilam,1)   = lam+dlam
   end do
   close(99)
-  if(iovar /= 0) then
-    write(*,*) 'Error while reading data in task3. iovar = ',iovar
-    stop
-  end if
   write(*,*) 'Thread ',my_id,' original eigenvalues:'
   do ilam = 1,nlam
     write(*,'(G20.10)') s0(3*ilam-1,1)
@@ -346,7 +392,10 @@ subroutine task3(ell1,ell2,ell3,t1,t2,t3,dlam,N,nb1,rc, &
   call init(ell1,ell2,ell3,t1,t2,t3,N,nb1,nr,rc,rtol,atol,tans)
 
   ! refine the previous eigenvalues
-  open(99,file=my_ouf3,status='unknown')
+  open(99,file=my_ouf3,status='unknown',iostat=iovar,iomsg=iomsg_buf)
+  if(iovar /= 0) then
+    call fatal_error('Error in task3: Cannot open ' // trim(my_ouf3) // ': ' // trim(iomsg_buf))
+  end if
   write(*,*) 'Improving the eigenvalues...'
   do i = 1,nlam
     call getrelsingval(s0(3*i-2,1),s0(3*i-2,2:))
@@ -434,8 +483,9 @@ subroutine task4(infile,ouf4,ell1,ell2,ell3,t1,t2,t3,N,nb1,rc,nr, &
 
   real(WP), dimension(:), allocatable :: lams
   real(WP) :: lam
-  integer :: ilam,i0,nlam
+  integer :: ilam,i0,nlam,iovar
   character(len=8) :: ouf
+  character(len=200) :: iomsg_buf
   
    my_id=0
   nthreads=1
@@ -463,21 +513,35 @@ subroutine task4(infile,ouf4,ell1,ell2,ell3,t1,t2,t3,N,nb1,rc,nr, &
 15 format('(',I2,'G',I2,'.',I2,')')
  
   ! read the eigenvalues from the given file
-  open(99,file=infile,status='old')
+  open(99,file=infile,status='old',iostat=iovar,iomsg=iomsg_buf)
+  if(iovar /= 0) then
+    call fatal_error('Error in task4: Cannot open ' // trim(infile) // ': ' // trim(iomsg_buf))
+  end if
   nlam = 0
   do
-    read(99,*,end=1) 
+    read(99,*,iostat=iovar,iomsg=iomsg_buf)
+    if(iovar < 0) exit
+    if(iovar > 0) then
+      close(99)
+      call fatal_error('Error in task4: Failed scanning ' // trim(infile) // ': ' // trim(iomsg_buf))
+    end if
     nlam = nlam+1
   end do
-1 close(99)
+  close(99)
   if(nlam <= 0) then
-    write(*,*) 'Error in task4: Wrong values of nlam.',nlam
-    stop
+    call fatal_error('Error in task4: No eigenvalues found in ' // trim(infile) // '.')
   end if
   allocate(lams(nlam))
-  open(99,file=infile,status='old')
+  open(99,file=infile,status='old',iostat=iovar,iomsg=iomsg_buf)
+  if(iovar /= 0) then
+    call fatal_error('Error in task4: Cannot reopen ' // trim(infile) // ': ' // trim(iomsg_buf))
+  end if
   do ilam = 1,nlam
-    read(99,*) lams(ilam)
+    read(99,*,iostat=iovar,iomsg=iomsg_buf) lams(ilam)
+    if(iovar /= 0) then
+      close(99)
+      call fatal_error('Error in task4: Failed reading eigenvalue from ' // trim(infile) // ': ' // trim(iomsg_buf))
+    end if
   end do
   close(99)
 
@@ -488,7 +552,10 @@ subroutine task4(infile,ouf4,ell1,ell2,ell3,t1,t2,t3,N,nb1,rc,nr, &
   if(present(ilam0)) then
     i0 = ilam0-1
   end if
-  open(99,file=ouf4,status='unknown')
+  open(99,file=ouf4,status='unknown',iostat=iovar,iomsg=iomsg_buf)
+  if(iovar /= 0) then
+    call fatal_error('Error in task4: Cannot open ' // trim(ouf4) // ': ' // trim(iomsg_buf))
+  end if
   do ilam = 1,nlam
     lam = lams(ilam)
     ! write the errors into the file
@@ -524,37 +591,59 @@ subroutine task5(infile,dataoutfile,ell1,ell2,ell3,t1,t2,t3,N,nb1,rc,nsig,nr, &
 
   real(WP), dimension(:), allocatable :: lams
   real(WP) :: lam
-  integer :: ilam,i0,nlam
+  integer :: ilam,i0,nlam,iovar
   character(len=13) :: ouf
+  character(len=200) :: iomsg_buf
   
   ! read the eigenvalues from the given file
-  open(99,file=infile,status='old')
+  open(99,file=infile,status='old',iostat=iovar,iomsg=iomsg_buf)
+  if(iovar /= 0) then
+    call fatal_error('Error in task5: Cannot open ' // trim(infile) // ': ' // trim(iomsg_buf))
+  end if
   nlam = 0
   do
-    read(99,*,end=1) 
+    read(99,*,iostat=iovar,iomsg=iomsg_buf)
+    if(iovar < 0) exit
+    if(iovar > 0) then
+      close(99)
+      call fatal_error('Error in task5: Failed scanning ' // trim(infile) // ': ' // trim(iomsg_buf))
+    end if
     nlam = nlam+1
   end do
-1 close(99)
+  close(99)
   if(nlam <= 0) then
-    write(*,*) 'Error in task5: Wrong values of nlam.',nlam
-    stop
+    call fatal_error('Error in task5: No eigenvalues found in ' // trim(infile) // '.')
   end if
   allocate(lams(nlam))
-  open(99,file=infile,status='old')
+  open(99,file=infile,status='old',iostat=iovar,iomsg=iomsg_buf)
+  if(iovar /= 0) then
+    call fatal_error('Error in task5: Cannot reopen ' // trim(infile) // ': ' // trim(iomsg_buf))
+  end if
   do ilam = 1,nlam
-    read(99,*) lams(ilam)
+    read(99,*,iostat=iovar,iomsg=iomsg_buf) lams(ilam)
+    if(iovar /= 0) then
+      close(99)
+      call fatal_error('Error in task5: Failed reading eigenvalue from ' // trim(infile) // ': ' // trim(iomsg_buf))
+    end if
   end do
   close(99)
 
   ! initialize the surface
   call init(ell1,ell2,ell3,t1,t2,t3,N,nb1,nr,rc,rtol,atol,tans)
 
-  open(98,file=dataoutfile,status='unknown')
+  open(98,file=dataoutfile,status='unknown',iostat=iovar,iomsg=iomsg_buf)
+  if(iovar /= 0) then
+    call fatal_error('Error in task5: Cannot open ' // trim(dataoutfile) // ': ' // trim(iomsg_buf))
+  end if
   do ilam = 1,nlam
      lam = lams(ilam)
      write(*,*) 'lambda = ',lam,'file-extension = ',ilam
      write(ouf,'("psi.",I4.4)') ilam
-     open(99,file=ouf,status='unknown')
+     open(99,file=ouf,status='unknown',iostat=iovar,iomsg=iomsg_buf)
+     if(iovar /= 0) then
+       close(98)
+       call fatal_error('Error in task5: Cannot open ' // trim(ouf) // ': ' // trim(iomsg_buf))
+     end if
       ! plot the eigenfunctions into a file
       call plot(lam,nsig,99,dl,sig0)
       !say which file corresponds to which eigenvalue

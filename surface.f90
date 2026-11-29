@@ -33,6 +33,7 @@ module surface
   ! Birkhaeuser (Boston, 1992).
 
   use params
+  use, intrinsic :: iso_fortran_env, only : error_unit
   implicit none
 
   private
@@ -203,6 +204,20 @@ module surface
     integer :: nall, m
     real(WP), dimension(:), allocatable :: r_all, theta_b
 
+    if(ell1_ <= zero .or. ell2_ <= zero .or. ell3_ <= zero) then
+      call fatal_error('Error in surface::init: Lengths ell1, ell2, ell3 must be > 0.')
+    end if
+    if(n_ < 0 .or. nb1_ < 2 .or. nr_ < 4) then
+      call fatal_error('Error in surface::init: Invalid N (< 0), nb1 (< 2), or nr (< 4).')
+    end if
+    if(rtol_ <= zero .or. atol_ < zero) then
+      call fatal_error('Error in surface::init: rtol must be > 0 and atol >= 0.')
+    end if
+    if(nb1_ <= n_ / 2) then
+      write(error_unit, '(A,I0,A,I0,A)') 'Warning in surface::init: nb1 (', nb1_, &
+        ') <= N/2 (', n_/2, ') may under-resolve Fourier modes and yield spurious small singular values.'
+    end if
+
     ell1 = ell1_
     ell2 = ell2_
     ell3 = ell3_
@@ -218,10 +233,6 @@ module surface
     rtol = rtol_
     atol = atol_
     tans = tans_
-    if(nr < 4) then
-      write(*,*) 'Error in the input parameters. nr should be >= 4.'
-      stop
-    end if
     
 
     ! generate the boundary and internal points
@@ -257,6 +268,9 @@ module surface
     ! dimensions of matrix Amatr, used in the method
     n1 = nbc   
     n2 = nm
+    if(n1 < n2) then
+      call fatal_error('Error in surface::init: Underdetermined system (n1 < n2); increase nb1 or decrease N.')
+    end if
     allocate(Amatr(n1,n2))
     allocate(Bmatr(2*n1,n2))
 
@@ -333,13 +347,14 @@ module surface
     real(WP) :: centres(5), radii(5),s,t3,sides(6),ss,s1,s2,b2(3),b3(1)
     real(WP) :: centres2(12), radii2(12), sides2(12)
     complex(WP), dimension(12,2) :: corners2
-    integer :: ib,i,nb0,ii,itwist2,itwist3,j0,j,j1,j2
+    integer :: ib,i,nb0,ii,itwist2,itwist3,j0,j,j1,j2,iovar
     real(WP) :: v(2),x0,x1,y0,y1,r,t,t0,t1,t2,dr,y2,r0,rmin,r1,x2,r2,rmin2,dt
     real(WP) :: r1c,r2c,t1c,t2c
     complex(WP) :: z,z1c,z2c,z1,z2,z3,z4,cor1,cor2
     logical :: lr1,lr2
     logical, dimension(:), allocatable :: lc
     real(WP), dimension(:), allocatable :: s2_arr, s3_arr, si_arr
+    character(len=200) :: iomsg_buf
 
     ! Three sides of the hexagon are given by ell1/2, ell2/2 and ell3/2.
     ! Calculate the other sides a, b and c of the hexagon. See theorem 2.4.1 in
@@ -356,7 +371,10 @@ module surface
     call gethexagon(a,b,c,centres,corners,radii,sides)
 
     !write the hexagon data into a file
-    open(89,file='hexagon.out',status='unknown')
+    open(89,file='hexagon.out',status='unknown',iostat=iovar,iomsg=iomsg_buf)
+    if(iovar /= 0) then
+      call fatal_error('Error in genpoints: Cannot open hexagon.out: ' // trim(iomsg_buf))
+    end if
     do i = 1,5
       write(89,'(4G20.10)') centres(i),radii(i),corners(i+1)
     end do
@@ -390,7 +408,10 @@ module surface
     end do
 
     ! save the corners
-    open(99,file='domain.dat',status='unknown')
+    open(99,file='domain.dat',status='unknown',iostat=iovar,iomsg=iomsg_buf)
+    if(iovar /= 0) then
+      call fatal_error('Error in genpoints: Cannot open domain.dat: ' // trim(iomsg_buf))
+    end if
     do i = 1,12
       write(99,'(2G20.10)') corners2(i,1)
     end do
@@ -822,8 +843,7 @@ subroutine writeevec(lam,sig0,nsig,nouf)
     ns = min(nbc,n2)
 
     if(nsig < 1 .or. nsig > ns) then
-      write(*,*) 'Error in writeevec: nsig too large or small. nsig ns ',nsig,ns
-      stop
+      call fatal_error('Error in writeevec: nsig out of valid range.')
     end if
 
     allocate(w(n2,nsig))
@@ -853,10 +873,13 @@ subroutine writeevec(lam,sig0,nsig,nouf)
           isig = isig + 1
         end if
     end do
-    
+    if(isig == 0) then
+      write(error_unit, '(A,G14.6,A,G14.6,A)') &
+        'Warning in writeevec: No singular value below sig0 at lam = ', lam, ' (s(1) = ', s(1), ').'
+    end if
 
     ! Use Green's formula to normalize the basis function (this needs reasonable accuracy in the solvers)
-    deltalam = 1000_wp * lam * sqrt(eps)
+    deltalam = 1000.0_wp * max(one, abs(lam)) * sqrt(eps)
     do j = 1,isig
         sw1(:,j) = MATMUL(Bmatr(:,:),w(:,j))
     end do
@@ -872,6 +895,9 @@ subroutine writeevec(lam,sig0,nsig,nouf)
         do im = 1,sympldim
          symplform = symplform - sw1(sympl(im),j)*sw2(dsympl(im),j) + sw1(dsympl(im),j)*sw2(sympl(im),j)
         end do
+        if(abs(symplform) <= beta/eps) then
+          call fatal_error('Error in writeevec: Symplectic norm is zero.')
+        end if
         normconst = sqrt(abs(symplform))
         w(:,j) = w(:,j) / normconst
         ! in case isig > 1 we will need sw1 and sw2 for normalization later on
@@ -909,6 +935,9 @@ subroutine writeevec(lam,sig0,nsig,nouf)
       do j = 1,isig
        tildew(:,i) = tildew(:,i) + esv(j,i)*w(:,j)
       end do
+      if(esigs(i) <= zero) then
+        call fatal_error('Error in writeevec: Non-positive overlap singular value.')
+      end if
       w(:,i) = tildew(:,i)/sqrt(esigs(i))
      end do
      deallocate(minner,esu,esv,esigs,tildew)
@@ -987,8 +1016,7 @@ subroutine writeerror(lam,sig0,nsig,nouf,fm2)
     ns = min(nbc,n2)
 
     if(nsig < 1 .or. nsig > ns) then
-      write(*,*) 'Error in writeerror: nsig too large or small. nsig ns ',nsig,ns
-      stop
+      call fatal_error('Error in writeerror: nsig out of valid range.')
     end if
 
     allocate(w(n2,nsig))
@@ -1056,6 +1084,9 @@ subroutine writeerror(lam,sig0,nsig,nouf,fm2)
     integer :: n12,n22,nb11
     
     ns = min(nbc,n2)
+    if(nsig < 1 .or. nsig > ns) then
+      call fatal_error('Error in plot: nsig out of valid range.')
+    end if
 
 
     dl = dl_
@@ -1086,12 +1117,13 @@ subroutine writeerror(lam,sig0,nsig,nouf,fm2)
           isig = isig + 1
         end if
     end do
-
-  
-   
+    if(isig == 0) then
+      write(error_unit, '(A,G14.6,A,G14.6,A)') &
+        'Warning in plot: No singular value below sig0 at lam = ', lam, ' (s(1) = ', s(1), ').'
+    end if
 
   ! Use Green's formula to normalize the basis function (this needs reasonable accuracy in the solvers)
-    deltalam = 1000_wp * lam * sqrt(eps)
+    deltalam = 1000.0_wp * max(one, abs(lam)) * sqrt(eps)
     do j = 1,isig
         sw1(:,j) = MATMUL(Bmatr(:,:),w(:,j))
     end do
@@ -1107,6 +1139,9 @@ subroutine writeerror(lam,sig0,nsig,nouf,fm2)
         do im = 1,sympldim
          symplform = symplform - sw1(sympl(im),j)*sw2(dsympl(im),j) + sw1(dsympl(im),j)*sw2(sympl(im),j)
         end do
+        if(abs(symplform) <= beta/eps) then
+          call fatal_error('Error in plot: Symplectic norm is zero.')
+        end if
         normconst = sqrt(abs(symplform))
         w(:,j) = w(:,j) / normconst
         ! in case isig > 1 we will need sw1 and sw2 for normalization later on
@@ -1144,6 +1179,9 @@ subroutine writeerror(lam,sig0,nsig,nouf,fm2)
       do j = 1,isig
        tildew(:,i) = tildew(:,i) + esv(j,i)*w(:,j)
       end do
+      if(esigs(i) <= zero) then
+        call fatal_error('Error in plot: Non-positive overlap singular value.')
+      end if
       w(:,i) = tildew(:,i)/sqrt(esigs(i))
      end do
      deallocate(minner,esu,esv,esigs,tildew)
@@ -1385,7 +1423,7 @@ subroutine setgrid()
     use util, only : fderiv
     real(WP), intent(in) :: lam
     integer :: ib, i, irow, m, nall, symplcounter, c0, c1, nb_2
-    integer :: ir, il, irr, ilr
+    integer :: ir, il, irr, ilr, ierr_any, ierr_loc
     real(WP) :: freq, nrm0, nrm1, sw
     real(WP), dimension(:), allocatable :: p0, dp0, p1, dp1
 
@@ -1396,45 +1434,53 @@ subroutine setgrid()
     nb_2 = 2*nb
     c0 = N + 1
     c1 = 3*N + 2
+    ierr_any = 0
 
-!$omp parallel do default(shared) private(m,i,p0,dp0,p1,dp1,freq) schedule(dynamic,1)
+!$omp parallel do default(shared) private(m,i,p0,dp0,p1,dp1,freq,ierr_loc) reduction(max:ierr_any) schedule(dynamic,1)
     do m = 0, N
       allocate(p0(nall), dp0(nall), p1(nall), dp1(nall))
-      call rfun_both_sorted(m, ell1, lam, rs_all, ix_all, rtol, atol, p0, dp0, p1, dp1)
-      fp0_buf(:, m) = p0(nb_2+1:nall)
-      fp1_buf(:, m) = p1(nb_2+1:nall)
-      do i = 1, nb_2
-        if(is_neg_b(i)) then
-          p0(i) = -p0(i)
-          dp1(i) = -dp1(i)
-        end if
-      end do
-      if(m == 0) then
-        f_b(:, c0)   = p0(1:nb_2)
-        dfr_b(:, c0) = dp0(1:nb_2)
-        dft_b(:, c0) = zero
-        f_b(:, c1)   = p1(1:nb_2)
-        dfr_b(:, c1) = dp1(1:nb_2)
-        dft_b(:, c1) = zero
+      call rfun_both_sorted(m, ell1, lam, rs_all, ix_all, rtol, atol, p0, dp0, p1, dp1, ierr_loc)
+      if(ierr_loc /= 0) then
+        ierr_any = max(ierr_any, ierr_loc)
       else
-        freq = twopi * real(m, wp) / ell1
-        f_b(:, c0+m)   = p0(1:nb_2) * cos_b(:, m)
-        dfr_b(:, c0+m) = dp0(1:nb_2) * cos_b(:, m)
-        f_b(:, c0-m)   = p0(1:nb_2) * sin_b(:, m)
-        dfr_b(:, c0-m) = dp0(1:nb_2) * sin_b(:, m)
-        dft_b(:, c0+m) = -freq * f_b(:, c0-m)
-        dft_b(:, c0-m) =  freq * f_b(:, c0+m)
+        fp0_buf(:, m) = p0(nb_2+1:nall)
+        fp1_buf(:, m) = p1(nb_2+1:nall)
+        do i = 1, nb_2
+          if(is_neg_b(i)) then
+            p0(i) = -p0(i)
+            dp1(i) = -dp1(i)
+          end if
+        end do
+        if(m == 0) then
+          f_b(:, c0)   = p0(1:nb_2)
+          dfr_b(:, c0) = dp0(1:nb_2)
+          dft_b(:, c0) = zero
+          f_b(:, c1)   = p1(1:nb_2)
+          dfr_b(:, c1) = dp1(1:nb_2)
+          dft_b(:, c1) = zero
+        else
+          freq = twopi * real(m, wp) / ell1
+          f_b(:, c0+m)   = p0(1:nb_2) * cos_b(:, m)
+          dfr_b(:, c0+m) = dp0(1:nb_2) * cos_b(:, m)
+          f_b(:, c0-m)   = p0(1:nb_2) * sin_b(:, m)
+          dfr_b(:, c0-m) = dp0(1:nb_2) * sin_b(:, m)
+          dft_b(:, c0+m) = -freq * f_b(:, c0-m)
+          dft_b(:, c0-m) =  freq * f_b(:, c0+m)
 
-        f_b(:, c1+m)   = p1(1:nb_2) * cos_b(:, m)
-        dfr_b(:, c1+m) = dp1(1:nb_2) * cos_b(:, m)
-        f_b(:, c1-m)   = p1(1:nb_2) * sin_b(:, m)
-        dfr_b(:, c1-m) = dp1(1:nb_2) * sin_b(:, m)
-        dft_b(:, c1+m) = -freq * f_b(:, c1-m)
-        dft_b(:, c1-m) =  freq * f_b(:, c1+m)
+          f_b(:, c1+m)   = p1(1:nb_2) * cos_b(:, m)
+          dfr_b(:, c1+m) = dp1(1:nb_2) * cos_b(:, m)
+          f_b(:, c1-m)   = p1(1:nb_2) * sin_b(:, m)
+          dfr_b(:, c1-m) = dp1(1:nb_2) * sin_b(:, m)
+          dft_b(:, c1+m) = -freq * f_b(:, c1-m)
+          dft_b(:, c1-m) =  freq * f_b(:, c1+m)
+        end if
       end if
       deallocate(p0, dp0, p1, dp1)
     end do
 !$omp end parallel do
+    if(ierr_any /= 0) then
+      call fatal_error('Error in surface::getAB: Radial ODE integration failed.')
+    end if
 
     !-----------------------------------------------------------!
     ! calculate the normal derivatives                          !
@@ -1584,10 +1630,16 @@ subroutine setgrid()
     do m = 0, N
       fr = fp0_buf(:, m)**2
       call fderiv(-1, nr, rp, fr, gr, cf)
+      if(gr(nr) <= zero) then
+        call fatal_error('Error in surface::getAB: Non-positive antisymmetric radial norm integral.')
+      end if
       nrm0 = sqrt(2.0_wp * ell1 * gr(nr))
 
       fr = fp1_buf(:, m)**2
       call fderiv(-1, nr, rp, fr, gr, cf)
+      if(gr(nr) <= zero) then
+        call fatal_error('Error in surface::getAB: Non-positive symmetric radial norm integral.')
+      end if
       nrm1 = sqrt(2.0_wp * ell1 * gr(nr))
 
       if(m == 0) then
@@ -1684,15 +1736,11 @@ subroutine setgrid()
     integer :: n,i
 
     if(size(z1) /= size(v1,1) .or. size(v1,2) /= 2 .or. size(vb1,2) /= 2) then
-      write(*,*) 'Error in reflect: wrong dimensions.'
-      write(*,*) shape(v1),shape(vb1),size(z1)
-      stop
+      call fatal_error('Error in reflect: wrong dimensions.')
     end if
     if(size(z1) /= size(z2) .or. any(shape(v1) /= shape(v2)) .or. &
       any(shape(vb1) /= shape(vb2))) then
-      write(*,*) 'Error 2 in reflect: wrong dimensions.'
-      write(*,*) size(z1),shape(v1),shape(vb1),size(z2),shape(v2),shape(vb2)
-      stop
+      call fatal_error('Error 2 in reflect: wrong dimensions.')
     end if
 
     n = size(z1)
@@ -1760,13 +1808,10 @@ subroutine setgrid()
     integer :: n,i
     det = g(1,1)*g(2,2)-g(1,2)*g(2,1)
     if(abs(det-1.0_wp) > 1e-10_wp) then
-      write(*,*) 'Error in mobius: g should be a real ',  &
-                 '2x2 matrix with determinant 1. det = ',det
-      stop
+      call fatal_error('Error in mobius: Matrix determinant must be 1.')
     end if
     if(size(z2) /= size(z)) then
-      write(*,*) 'error in mobius: wrong dimensions.'
-      stop
+      call fatal_error('Error in mobius: Dimension mismatch.')
     end if
     n = size(z)
     do i = 1,n

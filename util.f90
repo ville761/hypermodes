@@ -79,8 +79,7 @@ module util
     real(WP) :: dx
     integer :: i
     if(n < 2) then
-      write(*,*) 'Error in linspace: n should be > 1'
-      stop
+      call fatal_error('Error in linspace: n should be > 1.')
     end if
     dx = (b-a)/real(n-1,wp)
     x(1) = a
@@ -134,9 +133,7 @@ module util
     real(WP) :: v,order
     n = size(x)
     if(size(y) /= n .or. size(ix) /= n) then
-      write(*,*) 'Error in sort: Wrong dimensions.'
-      write(*,*) n,size(y),size(ix)
-      stop
+      call fatal_error('Error in sort: Wrong dimensions.')
     end if
     ix = [(i,i=1,n)]
     y = x
@@ -182,8 +179,7 @@ module util
     real(WP) :: v,r
     n = size(x)
     if(size(y) /= n .or. size(ix) /= n) then
-      write(*,*) 'Error in shuffle: Wrong dimensions.'
-      stop
+      call fatal_error('Error in shuffle: Wrong dimensions.')
     end if
     ix = [(i,i=1,n)]
     y = x
@@ -254,8 +250,7 @@ module util
     real(WP), dimension(n+1) :: z
     m = size(x)
     if(size(y) /= m) then
-      write(*,*) 'Error in polyfit: Dimension mismatch.'
-      stop
+      call fatal_error('Error in polyfit: Dimension mismatch.')
     end if
     ! Construct Vandermonde matrix.
     V(:,n+1) = one
@@ -372,17 +367,11 @@ real(WP), dimension(:,:), intent(out) :: cf
 integer i
 real(WP) dx
 if (n.le.0) then
-  write(*,*)
-  write(*,'("Error(fderiv): invalid number of points : ",I8)') n
-  write(*,*)
-  stop
+  call fatal_error('Error(fderiv): invalid number of points.')
 end if
 if(size(x) /= n .or. size(f) /= n .or. size(g) /= n .or. size(cf,1) /= 3 .or. &
   size(cf,2) /= n) then
-  write(*,*)
-  write(*,*) 'Error(fderiv): Wrong array dimensions.'
-  write(*,*)
-  stop
+  call fatal_error('Error(fderiv): Wrong array dimensions.')
 end if
 if (m.eq.0) then
   g(:)=f(:)
@@ -449,10 +438,7 @@ real(WP) t1,t2,t3,t4
 real(WP), dimension(:), allocatable :: w
 if(size(x) /= n .or. size(f) /= n .or. size(cf,1) /= 3 .or. &
   size(cf,2) /= n) then
-  write(*,*)
-  write(*,*) 'Error(spline): Wrong array dimensions.'
-  write(*,*)
-  stop
+  call fatal_error('Error(spline): Wrong array dimensions.')
 end if
 allocate(w(n))
 do i=1,n-1
@@ -511,14 +497,13 @@ subroutine gauss_legendre(n, x, w)
   real(WP), dimension(:), intent(out) :: x, w
   integer :: m, i, j, iter
   real(WP) :: z, z1, p1, p2, p3, pp, tol
+  logical :: converged
 
   if(n < 1) then
-    write(*,*) 'Error in gauss_legendre: n must be >= 1.'
-    stop
+    call fatal_error('Error in gauss_legendre: n must be >= 1.')
   end if
   if(size(x) < n .or. size(w) < n) then
-    write(*,*) 'Error in gauss_legendre: Output array too small.'
-    stop
+    call fatal_error('Error in gauss_legendre: Output array too small.')
   end if
   if(n == 1) then
     x(1) = zero
@@ -530,6 +515,7 @@ subroutine gauss_legendre(n, x, w)
   m = (n + 1) / 2
   do i = 1, m
     z = cos(pi * (real(i, wp) - 0.25_wp) / (real(n, wp) + 0.5_wp))
+    converged = .false.
     do iter = 1, 50
       p1 = one
       p2 = zero
@@ -541,8 +527,14 @@ subroutine gauss_legendre(n, x, w)
       pp = real(n, wp) * (z * p1 - p2) / (z * z - one)
       z1 = z
       z = z1 - p1 / pp
-      if(abs(z - z1) <= tol) exit
+      if(abs(z - z1) <= tol) then
+        converged = .true.
+        exit
+      end if
     end do
+    if(.not. converged) then
+      call fatal_error('Error in gauss_legendre: Newton iteration failed to converge.')
+    end if
     x(i) = -z
     x(n + 1 - i) = z
     w(i) = two / ((one - z * z) * pp * pp)

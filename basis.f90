@@ -47,22 +47,23 @@ module basis
     logical, dimension(:), allocatable :: is_neg
     complex(WP), dimension(:), allocatable :: em
     real(WP) :: freq
-    integer :: m,nz,i
+    integer :: m,nz,i,ierr_any,ierr_loc
     logical :: want_dfrt
 
+    if(N < 0 .or. ell <= zero .or. rtol <= zero .or. atol < zero) then
+      call fatal_error('Error in fz: Invalid input parameters.')
+    end if
     nz = size(r)
     if(size(t) /= nz .or. &
       size(f,1) /= nz .or. size(dfr,1) /= nz .or. size(dft,1) /= nz .or. &
       size(f,2) /= 2*N+1 .or. size(dfr,2) /= 2*N+1 .or. &
       size(dft,2) /= 2*N+1) then
-      write(*,*) 'Error in fz: Wrong dimensions.'
-      stop
+      call fatal_error('Error in fz: Wrong dimensions.')
     end if
     want_dfrt = present(dfrt)
     if(want_dfrt) then
       if(size(dfrt,1) /= nz .or. size(dfrt,2) /= 2*N+1) then
-        write(*,*) 'Error in fz: Wrong dimensions.'
-        stop
+        call fatal_error('Error in fz: Wrong dimensions.')
       end if
     end if
 
@@ -70,42 +71,47 @@ module basis
     call sort(abs(r),rs,ix)
     theta = twopi*t/ell
     is_neg = (r < zero)
+    ierr_any = 0
 
-!$omp parallel do default(shared) private(m,i,p0,dp0,p1,dp1,p,dp,em,freq) schedule(dynamic,1)
+!$omp parallel do default(shared) private(m,i,p0,dp0,p1,dp1,p,dp,em,freq,ierr_loc) reduction(max:ierr_any) schedule(dynamic,1)
     do m = 0,N
       allocate(p0(nz),dp0(nz),p1(nz),dp1(nz),p(nz),dp(nz),em(nz))
-      call rfun_taylor_sorted(m,ell,lam,rs,ix,rtol,atol,p0,dp0,p1,dp1)
-      if(iflag == 0) then
-        p = p0
-        dp = dp0
-        do i = 1,nz
-          if(is_neg(i)) p(i) = -p(i)
-        end do
+      call rfun_taylor_sorted(m,ell,lam,rs,ix,rtol,atol,p0,dp0,p1,dp1,ierr_loc)
+      if(ierr_loc /= 0) then
+        ierr_any = max(ierr_any, ierr_loc)
       else
-        p = p1
-        dp = dp1
-        do i = 1,nz
-          if(is_neg(i)) dp(i) = -dp(i)
-        end do
-      end if
+        if(iflag == 0) then
+          p = p0
+          dp = dp0
+          do i = 1,nz
+            if(is_neg(i)) p(i) = -p(i)
+          end do
+        else
+          p = p1
+          dp = dp1
+          do i = 1,nz
+            if(is_neg(i)) dp(i) = -dp(i)
+          end do
+        end if
 
-      if(m == 0) then
-        f(:,N+1) = p
-        dfr(:,N+1) = dp
-        dft(:,N+1) = zero
-        if(want_dfrt) dfrt(:,N+1) = zero
-      else
-        freq = twopi*real(m,wp)/ell
-        em = cmplx(cos(real(m,wp)*theta),sin(real(m,wp)*theta),wp)
-        f(:,m+N+1) = p*em
-        dfr(:,m+N+1) = dp*em
-        dft(:,m+N+1) = iu*freq*f(:,m+N+1)
-        f(:,-m+N+1) = p*conjg(em)
-        dfr(:,-m+N+1) = dp*conjg(em)
-        dft(:,-m+N+1) = -iu*freq*f(:,-m+N+1)
-        if(want_dfrt) then
-          dfrt(:,m+N+1) = iu*freq*dfr(:,m+N+1)
-          dfrt(:,-m+N+1) = -iu*freq*dfr(:,-m+N+1)
+        if(m == 0) then
+          f(:,N+1) = p
+          dfr(:,N+1) = dp
+          dft(:,N+1) = zero
+          if(want_dfrt) dfrt(:,N+1) = zero
+        else
+          freq = twopi*real(m,wp)/ell
+          em = cmplx(cos(real(m,wp)*theta),sin(real(m,wp)*theta),wp)
+          f(:,m+N+1) = p*em
+          dfr(:,m+N+1) = dp*em
+          dft(:,m+N+1) = iu*freq*f(:,m+N+1)
+          f(:,-m+N+1) = p*conjg(em)
+          dfr(:,-m+N+1) = dp*conjg(em)
+          dft(:,-m+N+1) = -iu*freq*f(:,-m+N+1)
+          if(want_dfrt) then
+            dfrt(:,m+N+1) = iu*freq*dfr(:,m+N+1)
+            dfrt(:,-m+N+1) = -iu*freq*dfr(:,-m+N+1)
+          end if
         end if
       end if
       deallocate(p0,dp0,p1,dp1,p,dp,em)
@@ -113,6 +119,9 @@ module basis
 !$omp end parallel do
 
     deallocate(rs,ix,theta,is_neg)
+    if(ierr_any /= 0) then
+      call fatal_error('Error in fz: Radial ODE integration failed.')
+    end if
     return
   end subroutine fz
 
@@ -132,22 +141,23 @@ module basis
     logical, dimension(:), allocatable :: is_neg
     complex(WP), dimension(:), allocatable :: em,em_c
     real(WP) :: freq
-    integer :: m,nz,i,c0,c1
+    integer :: m,nz,i,c0,c1,ierr_any,ierr_loc
     logical :: want_dfrt
 
+    if(N < 0 .or. ell <= zero .or. rtol <= zero .or. atol < zero) then
+      call fatal_error('Error in fz_both: Invalid input parameters.')
+    end if
     nz = size(r)
     if(size(t) /= nz .or. &
       size(f,1) /= nz .or. size(dfr,1) /= nz .or. size(dft,1) /= nz .or. &
       size(f,2) /= 2*(2*N+1) .or. size(dfr,2) /= 2*(2*N+1) .or. &
       size(dft,2) /= 2*(2*N+1)) then
-      write(*,*) 'Error in fz_both: Wrong dimensions.'
-      stop
+      call fatal_error('Error in fz_both: Wrong dimensions.')
     end if
     want_dfrt = present(dfrt)
     if(want_dfrt) then
       if(size(dfrt,1) /= nz .or. size(dfrt,2) /= 2*(2*N+1)) then
-        write(*,*) 'Error in fz_both: Wrong dimensions.'
-        stop
+        call fatal_error('Error in fz_both: Wrong dimensions.')
       end if
     end if
 
@@ -157,53 +167,58 @@ module basis
     is_neg = (r < zero)
     c0 = N + 1
     c1 = 3*N + 2
+    ierr_any = 0
 
-!$omp parallel do default(shared) private(m,i,p0,dp0,p1,dp1,em,em_c,freq) schedule(dynamic,1)
+!$omp parallel do default(shared) private(m,i,p0,dp0,p1,dp1,em,em_c,freq,ierr_loc) reduction(max:ierr_any) schedule(dynamic,1)
     do m = 0,N
       allocate(p0(nz),dp0(nz),p1(nz),dp1(nz),em(nz),em_c(nz))
-      call rfun_taylor_sorted(m,ell,lam,rs,ix,rtol,atol,p0,dp0,p1,dp1)
-      do i = 1,nz
-        if(is_neg(i)) then
-          p0(i) = -p0(i)
-          dp1(i) = -dp1(i)
-        end if
-      end do
-
-      if(m == 0) then
-        f(:,c0) = p0
-        dfr(:,c0) = dp0
-        dft(:,c0) = zero
-        f(:,c1) = p1
-        dfr(:,c1) = dp1
-        dft(:,c1) = zero
-        if(want_dfrt) then
-          dfrt(:,c0) = zero
-          dfrt(:,c1) = zero
-        end if
+      call rfun_taylor_sorted(m,ell,lam,rs,ix,rtol,atol,p0,dp0,p1,dp1,ierr_loc)
+      if(ierr_loc /= 0) then
+        ierr_any = max(ierr_any, ierr_loc)
       else
-        freq = twopi*real(m,wp)/ell
-        em = cmplx(cos(real(m,wp)*theta),sin(real(m,wp)*theta),wp)
-        em_c = conjg(em)
+        do i = 1,nz
+          if(is_neg(i)) then
+            p0(i) = -p0(i)
+            dp1(i) = -dp1(i)
+          end if
+        end do
 
-        f(:,c0+m) = p0*em
-        dfr(:,c0+m) = dp0*em
-        dft(:,c0+m) = iu*freq*f(:,c0+m)
-        f(:,c0-m) = p0*em_c
-        dfr(:,c0-m) = dp0*em_c
-        dft(:,c0-m) = -iu*freq*f(:,c0-m)
+        if(m == 0) then
+          f(:,c0) = p0
+          dfr(:,c0) = dp0
+          dft(:,c0) = zero
+          f(:,c1) = p1
+          dfr(:,c1) = dp1
+          dft(:,c1) = zero
+          if(want_dfrt) then
+            dfrt(:,c0) = zero
+            dfrt(:,c1) = zero
+          end if
+        else
+          freq = twopi*real(m,wp)/ell
+          em = cmplx(cos(real(m,wp)*theta),sin(real(m,wp)*theta),wp)
+          em_c = conjg(em)
 
-        f(:,c1+m) = p1*em
-        dfr(:,c1+m) = dp1*em
-        dft(:,c1+m) = iu*freq*f(:,c1+m)
-        f(:,c1-m) = p1*em_c
-        dfr(:,c1-m) = dp1*em_c
-        dft(:,c1-m) = -iu*freq*f(:,c1-m)
+          f(:,c0+m) = p0*em
+          dfr(:,c0+m) = dp0*em
+          dft(:,c0+m) = iu*freq*f(:,c0+m)
+          f(:,c0-m) = p0*em_c
+          dfr(:,c0-m) = dp0*em_c
+          dft(:,c0-m) = -iu*freq*f(:,c0-m)
 
-        if(want_dfrt) then
-          dfrt(:,c0+m) = iu*freq*dfr(:,c0+m)
-          dfrt(:,c0-m) = -iu*freq*dfr(:,c0-m)
-          dfrt(:,c1+m) = iu*freq*dfr(:,c1+m)
-          dfrt(:,c1-m) = -iu*freq*dfr(:,c1-m)
+          f(:,c1+m) = p1*em
+          dfr(:,c1+m) = dp1*em
+          dft(:,c1+m) = iu*freq*f(:,c1+m)
+          f(:,c1-m) = p1*em_c
+          dfr(:,c1-m) = dp1*em_c
+          dft(:,c1-m) = -iu*freq*f(:,c1-m)
+
+          if(want_dfrt) then
+            dfrt(:,c0+m) = iu*freq*dfr(:,c0+m)
+            dfrt(:,c0-m) = -iu*freq*dfr(:,c0-m)
+            dfrt(:,c1+m) = iu*freq*dfr(:,c1+m)
+            dfrt(:,c1-m) = -iu*freq*dfr(:,c1-m)
+          end if
         end if
       end if
       deallocate(p0,dp0,p1,dp1,em,em_c)
@@ -211,6 +226,9 @@ module basis
 !$omp end parallel do
 
     deallocate(rs,ix,theta,is_neg)
+    if(ierr_any /= 0) then
+      call fatal_error('Error in fz_both: Radial ODE integration failed.')
+    end if
     return
   end subroutine fz_both
 
@@ -229,15 +247,17 @@ module basis
     integer, dimension(:), allocatable :: ix
     logical, dimension(:), allocatable :: is_neg
     real(WP) :: freq
-    integer :: m,nz,i,c0,c1
+    integer :: m,nz,i,c0,c1,ierr_any,ierr_loc
 
+    if(N < 0 .or. ell <= zero .or. rtol <= zero .or. atol < zero) then
+      call fatal_error('Error in fz_both_real: Invalid input parameters.')
+    end if
     nz = size(r)
     if(size(t) /= nz .or. &
       size(f,1) /= nz .or. size(dfr,1) /= nz .or. size(dft,1) /= nz .or. &
       size(f,2) /= 2*(2*N+1) .or. size(dfr,2) /= 2*(2*N+1) .or. &
       size(dft,2) /= 2*(2*N+1)) then
-      write(*,*) 'Error in fz_both_real: Wrong dimensions.'
-      stop
+      call fatal_error('Error in fz_both_real: Wrong dimensions.')
     end if
 
     allocate(rs(nz),ix(nz),theta(nz),is_neg(nz))
@@ -246,61 +266,70 @@ module basis
     is_neg = (r < zero)
     c0 = N + 1
     c1 = 3*N + 2
+    ierr_any = 0
 
-!$omp parallel do default(shared) private(m,i,p0,dp0,p1,dp1,cm,sm,freq) schedule(dynamic,1)
+!$omp parallel do default(shared) private(m,i,p0,dp0,p1,dp1,cm,sm,freq,ierr_loc) reduction(max:ierr_any) schedule(dynamic,1)
     do m = 0,N
       allocate(p0(nz),dp0(nz),p1(nz),dp1(nz),cm(nz),sm(nz))
-      call rfun_taylor_sorted(m,ell,lam,rs,ix,rtol,atol,p0,dp0,p1,dp1)
-      do i = 1,nz
-        if(is_neg(i)) then
-          p0(i) = -p0(i)
-          dp1(i) = -dp1(i)
-        end if
-      end do
-
-      if(m == 0) then
-        f(:,c0) = p0
-        dfr(:,c0) = dp0
-        dft(:,c0) = zero
-        f(:,c1) = p1
-        dfr(:,c1) = dp1
-        dft(:,c1) = zero
+      call rfun_taylor_sorted(m,ell,lam,rs,ix,rtol,atol,p0,dp0,p1,dp1,ierr_loc)
+      if(ierr_loc /= 0) then
+        ierr_any = max(ierr_any, ierr_loc)
       else
-        freq = twopi*real(m,wp)/ell
-        cm = roottwo*cos(real(m,wp)*theta)
-        sm = roottwo*sin(real(m,wp)*theta)
+        do i = 1,nz
+          if(is_neg(i)) then
+            p0(i) = -p0(i)
+            dp1(i) = -dp1(i)
+          end if
+        end do
 
-        f(:,c0+m)   = p0*cm
-        dfr(:,c0+m) = dp0*cm
-        f(:,c0-m)   = p0*sm
-        dfr(:,c0-m) = dp0*sm
-        dft(:,c0+m) = -freq*f(:,c0-m)
-        dft(:,c0-m) =  freq*f(:,c0+m)
+        if(m == 0) then
+          f(:,c0) = p0
+          dfr(:,c0) = dp0
+          dft(:,c0) = zero
+          f(:,c1) = p1
+          dfr(:,c1) = dp1
+          dft(:,c1) = zero
+        else
+          freq = twopi*real(m,wp)/ell
+          cm = roottwo*cos(real(m,wp)*theta)
+          sm = roottwo*sin(real(m,wp)*theta)
 
-        f(:,c1+m)   = p1*cm
-        dfr(:,c1+m) = dp1*cm
-        f(:,c1-m)   = p1*sm
-        dfr(:,c1-m) = dp1*sm
-        dft(:,c1+m) = -freq*f(:,c1-m)
-        dft(:,c1-m) =  freq*f(:,c1+m)
+          f(:,c0+m)   = p0*cm
+          dfr(:,c0+m) = dp0*cm
+          f(:,c0-m)   = p0*sm
+          dfr(:,c0-m) = dp0*sm
+          dft(:,c0+m) = -freq*f(:,c0-m)
+          dft(:,c0-m) =  freq*f(:,c0+m)
+
+          f(:,c1+m)   = p1*cm
+          dfr(:,c1+m) = dp1*cm
+          f(:,c1-m)   = p1*sm
+          dfr(:,c1-m) = dp1*sm
+          dft(:,c1+m) = -freq*f(:,c1-m)
+          dft(:,c1-m) =  freq*f(:,c1+m)
+        end if
       end if
       deallocate(p0,dp0,p1,dp1,cm,sm)
     end do
 !$omp end parallel do
 
     deallocate(rs,ix,theta,is_neg)
+    if(ierr_any /= 0) then
+      call fatal_error('Error in fz_both_real: Radial ODE integration failed.')
+    end if
     return
   end subroutine fz_both_real
 
 
-  subroutine rfun_both_sorted(m,ell,lam,rs,ix,rtol,atol,p0,dp0,p1,dp1)
+  subroutine rfun_both_sorted(m,ell,lam,rs,ix,rtol,atol,p0,dp0,p1,dp1,ierr)
     ! Public wrapper around rfun_taylor_sorted for pre-sorted nonnegative radii.
     integer, intent(in) :: m
     real(WP), intent(in) :: ell,lam,rtol,atol
     real(WP), dimension(:), intent(in) :: rs
     integer, dimension(:), intent(in) :: ix
     real(WP), dimension(:), intent(out) :: p0,dp0,p1,dp1
-    call rfun_taylor_sorted(m,ell,lam,rs,ix,rtol,atol,p0,dp0,p1,dp1)
+    integer, intent(out), optional :: ierr
+    call rfun_taylor_sorted(m,ell,lam,rs,ix,rtol,atol,p0,dp0,p1,dp1,ierr)
   end subroutine rfun_both_sorted
 
 
@@ -323,14 +352,14 @@ module basis
     real(WP), dimension(:), allocatable :: rs,p0,dp0,p1,dp1
 
     nr = size(r)
+    if(ell <= zero .or. rtol <= zero .or. atol < zero) then
+      call fatal_error('Error in rfun1: Invalid input parameters.')
+    end if
     if(size(p) < nr .or. size(dp) < nr) then
-      write(*,*) 'Error in rfun1: Wrong dimensions.'
-      stop
+      call fatal_error('Error in rfun1: Wrong dimensions.')
     end if
     if(any(r < 0.0_wp)) then
-      write(*,*) 'Error in rfun1: All r should be nonnegative.'
-      write(*,*) minval(r),maxval(r)
-      stop
+      call fatal_error('Error in rfun1: All r should be nonnegative.')
     end if
     if(nr == 0) return
 
@@ -349,7 +378,7 @@ module basis
   end subroutine rfun1
 
 
-  subroutine rfun_taylor_sorted(m,ell,lam,rs,ix,rtol,atol,p0,dp0,p1,dp1)
+  subroutine rfun_taylor_sorted(m,ell,lam,rs,ix,rtol,atol,p0,dp0,p1,dp1,ierr)
     ! Thread-safe adaptive Taylor series integrator for the polynomial-coefficient ODE:
     !   (1+r^2)^2 F'' + 2r(1+r^2) F' + (lam*(1+r^2) - mu^2) F = 0
     ! Integrates both Dirichlet (0,1) and Neumann (1,0) solutions simultaneously
@@ -359,9 +388,11 @@ module basis
     real(WP), dimension(:), intent(in) :: rs
     integer, dimension(:), intent(in) :: ix
     real(WP), dimension(:), intent(out) :: p0,dp0,p1,dp1
+    integer, intent(out), optional :: ierr
 
     integer, parameter :: P = merge(36, 24, prec > 20)
-    integer :: nr,k,n,ip
+    integer, parameter :: max_steps = 100000
+    integer :: nr,k,n,ip,nstep
     real(WP) :: mu,mu2,rcur,rmax,h,hmax,wr,tol,abs_floor
     real(WP) :: y0,yp0,y1,yp1,ny0,nyp0,ny1,nyp1
     real(WP) :: A,B,c0,c1,c2,c3,c4,d0,d1,d2,d3,e0,e1,e2,inv_c0
@@ -369,6 +400,16 @@ module basis
     real(WP) :: b0(0:P),b1(0:P),s0,s1,u,err,err0,err1,scale0,scale1,maxb0,maxb1
     real(WP) :: val0,dval0,val1,dval1,fac
     logical :: is_last
+
+    if(present(ierr)) ierr = 0
+    if(ell <= zero .or. rtol <= zero .or. atol < zero) then
+      if(present(ierr)) then
+        ierr = 1
+        return
+      else
+        call fatal_error('Error in rfun_taylor_sorted: Invalid input parameters.')
+      end if
+    end if
 
     nr = size(rs)
     if(nr == 0) return
@@ -394,8 +435,18 @@ module basis
 
     rcur = zero
     rmax = rs(nr)
+    nstep = 0
 
     do while(ip <= nr .and. rcur < rmax)
+      nstep = nstep + 1
+      if(nstep > max_steps) then
+        if(present(ierr)) then
+          ierr = 2
+          return
+        else
+          call fatal_error('Error in rfun_taylor_sorted: Exceeded maximum integration steps.')
+        end if
+      end if
       A = one + rcur*rcur
       wr = sqrt(abs(lam - mu2/A)/A)
       ! Analyticity radius in C is sqrt(1+rcur^2); limit phase advance per step
@@ -475,11 +526,23 @@ module basis
                    real(P,wp)*abs(b1(P)) + real(P-1,wp)*abs(b1(P-1)))/scale1
         err = max(err0, err1)
 
-        if((err <= tol .and. maxb0 <= 16.0_wp*scale0 .and. maxb1 <= 16.0_wp*scale1) .or. &
-           h <= 1.0e-13_wp) exit
+        if(err <= tol .and. maxb0 <= 16.0_wp*scale0 .and. maxb1 <= 16.0_wp*scale1) exit
+        if(h <= 1.0e-13_wp) then
+          if(.not. (err <= tol)) then
+            if(present(ierr)) then
+              ierr = 2
+              return
+            else
+              call fatal_error('Error in rfun_taylor_sorted: Step size fell below floor without converging.')
+            end if
+          end if
+          exit
+        end if
 
         if(err > tol) then
           h = h*max(0.25_wp, min(0.75_wp, 0.85_wp*(tol/err)**(one/real(P-1,wp))))
+        else if(.not. (err <= tol)) then
+          h = 0.25_wp*h
         else
           h = h*0.5_wp
         end if

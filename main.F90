@@ -42,11 +42,12 @@ program emodes
   real(WP) :: ell1,ell2,ell3 ! length parameters
   real(WP) :: t1,t2,t3 ! twisting parameters
   real(WP) :: dl ! size of unit cell for plotting
-  integer :: N, nb1, nsig, nbi, ns, nr, task 
+  integer :: N, nb1, nsig, nbi, ns, nr, task, iovar
   integer :: ierr,my_id,nthreads
   real(WP) :: lam0,lam1,dlam1,dlam2,rc,sig0,rtol,atol,lam02,lam12,d,ld,p(6),Lp
   logical :: thereis,bisec,tans
   character(len=100) :: ouf,ouf2,ouf3,ouf4,ouf5,sigf,eigf
+  character(len=200) :: iomsg_buf
   character(len=3) :: cid
   ! input parameters
   namelist /input/ell1,ell2,ell3,t1,t2,t3,N,lam0,lam1,dlam1,dlam2,nb1,ouf, &
@@ -140,11 +141,37 @@ program emodes
   ! read possible other values, if the input file exists
   inquire(file='input.dat',exist=thereis)
   if(thereis) then
-    open(98,file='input.dat',status='old')
-    read(98,nml=input)
+    open(98,file='input.dat',status='old',iostat=iovar,iomsg=iomsg_buf)
+    if(iovar /= 0) then
+      call fatal_error('Error in main: Cannot open input.dat: ' // trim(iomsg_buf))
+    end if
+    read(98,nml=input,iostat=iovar,iomsg=iomsg_buf)
+    if(iovar /= 0) then
+      close(98)
+      call fatal_error('Error in main: Failed reading namelist from input.dat: ' // trim(iomsg_buf))
+    end if
     close(98)
   end if
   write(*,nml=input)
+
+  if(ell1 <= zero .or. ell2 <= zero .or. ell3 <= zero) then
+    call fatal_error('Error in input.dat: Lengths ell1, ell2, ell3 must be > 0.')
+  end if
+  if(N < 0 .or. nb1 < 2 .or. nr < 4) then
+    call fatal_error('Error in input.dat: Invalid N (< 0), nb1 (< 2), or nr (< 4).')
+  end if
+  if(rtol <= zero .or. atol < zero) then
+    call fatal_error('Error in input.dat: rtol must be > 0 and atol >= 0.')
+  end if
+  if(nsig < 1) then
+    call fatal_error('Error in input.dat: nsig must be >= 1.')
+  end if
+  if(task == 1 .and. (dlam1 <= zero .or. lam1 < lam0 .or. dlam2 < zero)) then
+    call fatal_error('Error in input.dat: Invalid lambda range or step parameters for task 1.')
+  end if
+  if(task == 5 .and. dl <= zero) then
+    call fatal_error('Error in input.dat: dl must be > 0 for task 5.')
+  end if
  
   !for compatibility with Peter Buser's convention flip t2 -> 1-t2, t3 -> 1-t3
   t2 = 1.0_wp - t2
@@ -188,7 +215,7 @@ program emodes
       call task5(ouf2,ouf5,ell1,ell2,ell3,t1,t2,t3,N,nb1,rc,nsig,nr,rtol,atol, &
         dl,sig0,tans)
     case default
-      write(*,*) 'Unknown task.'
+      call fatal_error('Error: Unknown task.')
   end select
 #if MPI==1
   call MPI_finalize(ierr)

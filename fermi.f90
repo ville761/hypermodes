@@ -150,8 +150,7 @@ module fermi
     integer :: n,i
     n = size(z)
     if(n /= size(r) .or. n /= size(t)) then
-      write(*,*) 'Error in rect2fermi_v: Wrong dimensions.'
-      stop
+      call fatal_error('Error in rect2fermi_v: Wrong dimensions.')
     end if
     do i = 1,n
       call rect2fermi_x(z(i),r(i),t(i))

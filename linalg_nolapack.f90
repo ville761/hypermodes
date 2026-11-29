@@ -149,16 +149,13 @@ module linalg
     m = size(A,1)
     n = size(A,2)
     if(m < n) then
-      write(*,*) 'Error in qr0: n cannot be larger than m here.'
-      stop
+      call fatal_error('Error in qr0c: n cannot be larger than m here.')
     end if
     if(size(Q,1) /= m .or. size(Q,2) /= n) then
-      write(*,*) 'Error in qr0: Dimension mismatch in Q.'
-      stop
+      call fatal_error('Error in qr0c: Dimension mismatch in Q.')
     end if
     if(size(R,1) /= n .or. size(R,2) /= n) then
-      write(*,*) 'Error in qr0: Dimension mismatch in R.'
-      stop
+      call fatal_error('Error in qr0c: Dimension mismatch in R.')
     end if
     Q = A
     call gramschmidt(Q)
@@ -186,16 +183,13 @@ module linalg
     m = size(A,1)
     n = size(A,2)
     if(m < n) then
-      write(*,*) 'Error in qr0c2: n cannot be larger than m here.'
-      stop
+      call fatal_error('Error in qr0c2: n cannot be larger than m here.')
     end if
     if(size(Q,1) /= m .or. size(Q,2) /= n) then
-      write(*,*) 'Error in qr0c2: Dimension mismatch in Q.'
-      stop
+      call fatal_error('Error in qr0c2: Dimension mismatch in Q.')
     end if
     if(size(R,1) /= n .or. size(R,2) /= n) then
-      write(*,*) 'Error in qr0c2: Dimension mismatch in R.'
-      stop
+      call fatal_error('Error in qr0c2: Dimension mismatch in R.')
     end if
 
     Q = A
@@ -254,22 +248,22 @@ module linalg
     m = size(A,1)
     n = size(A,2)
     if(m < n) then
-      write(*,*) 'Error in qr0r: n cannot be larger than m here.'
-      stop
+      call fatal_error('Error in qr0r: n cannot be larger than m here.')
     end if
     if(size(Q,1) /= m .or. size(Q,2) /= n) then
-      write(*,*) 'Error in qr0r: Dimension mismatch in Q.'
-      stop
+      call fatal_error('Error in qr0r: Dimension mismatch in Q.')
     end if
     if(size(R,1) /= n .or. size(R,2) /= n) then
-      write(*,*) 'Error in qr0r: Dimension mismatch in R.'
-      stop
+      call fatal_error('Error in qr0r: Dimension mismatch in R.')
     end if
     Q = A
     do j = 1,n
       do i = 1,j-1
         Q(:,j) = Q(:,j) - projr(Q(:,i),Q(:,j))
       end do
+      if(norm(Q(:,j)) <= beta/eps) then
+        call fatal_error('Error in qr0r: Linearly dependent columns.')
+      end if
       Q(:,j) = Q(:,j)/norm(Q(:,j))
     end do
     R = matmul(transpose(Q),A)
@@ -281,6 +275,12 @@ module linalg
     real(WP), dimension(:,:), intent(in) :: A
     real(WP), dimension(:,:), intent(out) :: R
     real(WP), dimension(:,:), allocatable :: Q
+    if(size(A,1) < size(A,2)) then
+      call fatal_error('Error in qr_r: n cannot be larger than m here.')
+    end if
+    if(size(R,1) /= size(A,2) .or. size(R,2) /= size(A,2)) then
+      call fatal_error('Error in qr_r: Dimension mismatch in R.')
+    end if
     allocate(Q(size(A,1), size(A,2)))
     call qr0r(A, Q, R)
     deallocate(Q)
@@ -300,7 +300,26 @@ module linalg
     m1 = size(A, 1)
     m2 = size(B, 1)
     n  = size(A, 2)
+    if(size(B, 2) /= n) then
+      call fatal_error('Error in subspace_svd: Column mismatch between A and B.')
+    end if
+    if(m1 + m2 < n) then
+      call fatal_error('Error in subspace_svd: m1 + m2 < n.')
+    end if
     nb = min(m1, n)
+    if(ns < 1 .or. ns > nb .or. size(s) < ns) then
+      call fatal_error('Error in subspace_svd: Invalid ns or s too small.')
+    end if
+    if(present(v)) then
+      if(size(v, 1) < n .or. size(v, 2) < ns) then
+        call fatal_error('Error in subspace_svd: Dimension mismatch in v.')
+      end if
+    end if
+    if(present(Rmat)) then
+      if(size(Rmat, 1) /= n .or. size(Rmat, 2) /= n) then
+        call fatal_error('Error in subspace_svd: Dimension mismatch in Rmat.')
+      end if
+    end if
     allocate(ABmat(m1+m2, n), Qmat(m1+m2, n), Rtmp(n, n))
     ABmat(1:m1, :) = A
     ABmat(m1+1:m1+m2, :) = B
@@ -327,8 +346,7 @@ module linalg
     ! determinant
     d = A(1,1)*A(2,2)-A(1,2)*A(2,1)
     if(abs(d) < eps) then
-      write(*,*) 'Error in inv2x2: The matrix is singular.'
-      stop
+      call fatal_error('Error in inv2x2: The matrix is singular.')
     end if
     B = reshape( (/ A(2,2),-A(2,1),-A(1,2),A(1,1) /), (/2,2/) )
     B = B/d
@@ -357,8 +375,7 @@ module linalg
     m = size(A,1)
     n = size(A,2)
     if(m < n) then
-      write(*,*) 'Error in svdlist: m < n.'
-      stop
+      call fatal_error('Error in svdlistc: m < n.')
     end if
     if(present(ns)) then
       nsig = min(n,ns)
@@ -366,8 +383,7 @@ module linalg
       nsig = n
     end if
     if(size(sval) < nsig) then
-      write(*,*) 'Error in svdlist: Wrong dimension of sval.'
-      stop
+      call fatal_error('Error in svdlistc: Wrong dimension of sval.')
     end if
 
     ! first, QR factorize, if required
@@ -452,8 +468,7 @@ module linalg
     m = size(A,1)
     n = size(A,2)
     if(m < n) then
-      write(*,*) 'Error in svdlist: m < n.'
-      stop
+      call fatal_error('Error in svdlistr: m < n.')
     end if
     if(present(ns)) then
       nsig = min(n,ns)
@@ -461,8 +476,7 @@ module linalg
       nsig = n
     end if
     if(size(sval) < nsig) then
-      write(*,*) 'Error in svdlist: Wrong dimension of sval.'
-      stop
+      call fatal_error('Error in svdlistr: Wrong dimension of sval.')
     end if
 
     ! first, QR factorize, if required
@@ -596,8 +610,7 @@ subroutine rsvddcmpr(A,s,v)
     complex(WP), dimension(size(u)) :: a0
     complex(WP) :: z
     if(size(u) /= size(v)) then
-      write(*,*) 'Error in proj: Input vectors have different lengths.'
-      stop
+      call fatal_error('Error in proj: Input vectors have different lengths.')
     end if
     z = dot_product(u,v)/dot_product(u,u)
     a0 = z*u
@@ -631,11 +644,16 @@ subroutine rsvddcmpr(A,s,v)
     integer :: m, j
     m = size(R,1)
     if(size(R,2) /= m .or. size(v) /= m .or. size(w) /= m) then
-      write(*,*) 'Error in rlinsolve: Dimension mismatch.'
-      stop
+      call fatal_error('Error in rlinsolver: Dimension mismatch.')
+    end if
+    if(abs(R(m,m)) <= beta/eps) then
+      call fatal_error('Error in rlinsolver: Zero diagonal element in R.')
     end if
     w(m) = v(m)/R(m,m)
     do j = m-1,1,-1
+      if(abs(R(j,j)) <= beta/eps) then
+        call fatal_error('Error in rlinsolver: Zero diagonal element in R.')
+      end if
       w(j) = (v(j)-sum(R(j,j+1:m)*w(j+1:m)))/R(j,j)
     end do
     return
@@ -650,11 +668,16 @@ subroutine rsvddcmpr(A,s,v)
     integer :: m, j
     m = size(R,1)
     if(size(R,2) /= m .or. size(v) /= m .or. size(w) /= m) then
-      write(*,*) 'Error in rlinsolve: Dimension mismatch.'
-      stop
+      call fatal_error('Error in rlinsolvec: Dimension mismatch.')
+    end if
+    if(abs(R(m,m)) <= beta/eps) then
+      call fatal_error('Error in rlinsolvec: Zero diagonal element in R.')
     end if
     w(m) = v(m)/R(m,m)
     do j = m-1,1,-1
+      if(abs(R(j,j)) <= beta/eps) then
+        call fatal_error('Error in rlinsolvec: Zero diagonal element in R.')
+      end if
       w(j) = (v(j)-sum(R(j,j+1:m)*w(j+1:m)))/R(j,j)
     end do
     return
@@ -763,8 +786,7 @@ subroutine rsvddcmpr(A,s,v)
     d = C(1,1)
     !print *,'determinant ',d
     if(abs(d) < eps) then
-      write(*,*) 'Error in inv3x3: The matrix is singular.'
-      stop
+      call fatal_error('Error in inv3x3: The matrix is singular.')
     end if
     ! final result
     B = B/d
@@ -792,17 +814,14 @@ subroutine rsvddcmpr(A,s,v)
 
     if(m2 < m1) return
     if(m1 < 1) then
-      write(*,*) 'Error in evtri: m1 < 1.'
-      stop
+      call fatal_error('Error in evtri: m1 < 1.')
     end if
     n = size(d)
     if(size(x) < m2-m1+1 .or. size(e) < n-1) then
-      write(*,*) 'Error in evtri. Wrong dimensions.'
-      stop
+      call fatal_error('Error in evtri: Wrong dimensions.')
     end if
     if(m2 > n) then
-      write(*,*) 'Error in evtri. Too many eigenvalues requested.'
-      stop
+      call fatal_error('Error in evtri: Too many eigenvalues requested.')
     end if
 
     ! eps1 is the error tolerated in the smalled eigenvalue.
@@ -938,17 +957,14 @@ subroutine rsvddcmpr(A,s,v)
     m = size(A,1)
     n = size(A,2)
     if(m < n) then
-      write(*,*) 'Error in bidiag: m < n.'
-      stop
+      call fatal_error('Error in bidiagc: m < n.')
     end if
     if(size(d) < n .or. size(e) < n-1) then
-      write(*,*) 'Error in bidiag: Wrong dimensions.'
-      stop
+      call fatal_error('Error in bidiagc: Wrong dimensions.')
     end if
     if(present(P)) then
       if(size(P,1) < m .or. size(P,2) < n) then
-        write(*,*) 'Error in bidiag: Wrong dimensions of P.'
-        stop
+        call fatal_error('Error in bidiagc: Wrong dimensions of P.')
       end if
     end if
 
@@ -1050,17 +1066,14 @@ subroutine rsvddcmpr(A,s,v)
     m = size(A,1)
     n = size(A,2)
     if(m < n) then
-      write(*,*) 'Error in bidiag: m < n.'
-      stop
+      call fatal_error('Error in bidiagr: m < n.')
     end if
     if(size(d) < n .or. size(e) < n-1) then
-      write(*,*) 'Error in bidiag: Wrong dimensions.'
-      stop
+      call fatal_error('Error in bidiagr: Wrong dimensions.')
     end if
     if(present(P)) then
       if(size(P,1) < m .or. size(P,2) < n) then
-        write(*,*) 'Error in bidiag: Wrong dimensions of P.'
-        stop
+        call fatal_error('Error in bidiagr: Wrong dimensions of P.')
       end if
     end if
 

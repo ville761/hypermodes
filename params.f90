@@ -27,4 +27,14 @@ module params
   real(WP), parameter :: beta = tiny(1.0_wp)
   real(WP), parameter :: inf = huge(1.0_wp)
   integer, parameter :: prec = precision(1.0_wp)
+
+  contains
+
+  subroutine fatal_error(msg)
+    ! Print error message to standard error and terminate with nonzero exit code.
+    use, intrinsic :: iso_fortran_env, only : error_unit
+    character(len=*), intent(in) :: msg
+    write(error_unit, '(A)') trim(msg)
+    error stop 1
+  end subroutine fatal_error
 end module params

@@ -194,16 +194,13 @@ module linalg
     n = size(A,2)
     info = 0
     if(m < n) then
-      write(*,*) 'Error in qr0rr: n cannot be larger than m here.'
-      stop
+      call fatal_error('Error in qr0rr: n cannot be larger than m here.')
     end if
     if(size(Q,1) /= m .or. size(Q,2) /= n) then
-      write(*,*) 'Error in qr0rr: Dimension mismatch in Q.'
-      stop
+      call fatal_error('Error in qr0rr: Dimension mismatch in Q.')
     end if
     if(size(R,1) /= n .or. size(R,2) /= n) then
-      write(*,*) 'Error in qr0rr: Dimension mismatch in R.'
-      stop
+      call fatal_error('Error in qr0rr: Dimension mismatch in R.')
     end if
     ! lda should be >= m. It's worthwhile to choose it to be a multiple of 16
     if(mod(m,16) == 0) then
@@ -217,17 +214,15 @@ module linalg
     ! first determine the optimal LWORK
     lwork = -1
     call DGEQRF(m,n,A2,lda,tau,work,lwork,info)
-    if(info < 0) then
-      write(*,*) 'Error 1 in qr0rr: DGEQRF returned info = ',info
-      stop
+    if(info /= 0) then
+      call fatal_error('Error 1 in qr0rr: DGEQRF workspace query failed.')
     end if
-    lwork = nint(real(work(1)))
+    lwork = max(1_LAPACK_INT, nint(real(work(1)), LAPACK_INT))
     deallocate(work)
     allocate(work(lwork))
     call DGEQRF(m,n,A2,lda,tau,work,lwork,info)
-    if(info < 0) then
-      write(*,*) 'Error 2 in qr0rr: DGEQRF returned info = ',info
-      stop
+    if(info /= 0) then
+      call fatal_error('Error 2 in qr0rr: DGEQRF failed.')
     end if
     ! get the upper triangular matrix R
     do i = 1,n
@@ -238,9 +233,8 @@ module linalg
     end do
     ! get n leading columns of the matrix Q
     call DORGQR(m,n,n,A2,lda,tau,work,lwork,info)
-    if(info < 0) then
-      write(*,*) 'Error in qr0rr: DORGQR returned info = ',info
-      stop
+    if(info /= 0) then
+      call fatal_error('Error in qr0rr: DORGQR failed.')
     end if
     Q = A2(1:m,1:n)
     deallocate(A2,tau,work)
@@ -259,12 +253,10 @@ module linalg
     m = size(A, 1)
     n = size(A, 2)
     if(m < n) then
-      write(*,*) 'Error in qr_r: n cannot be larger than m here.'
-      stop
+      call fatal_error('Error in qr_r: n cannot be larger than m here.')
     end if
     if(size(R, 1) /= n .or. size(R, 2) /= n) then
-      write(*,*) 'Error in qr_r: Dimension mismatch in R.'
-      stop
+      call fatal_error('Error in qr_r: Dimension mismatch in R.')
     end if
 
     call ensure_rmat(ws_a, m, n)
@@ -274,16 +266,14 @@ module linalg
 
     lwork = -1_LAPACK_INT
     call DGEQRF(m, n, ws_a, lda, ws_tau, wq, lwork, info)
-    if(info < 0) then
-      write(*,*) 'Error 1 in qr_r: DGEQRF returned info = ', info
-      stop
+    if(info /= 0) then
+      call fatal_error('Error 1 in qr_r: DGEQRF workspace query failed.')
     end if
-    lwork = nint(wq(1), LAPACK_INT)
+    lwork = max(1_LAPACK_INT, nint(wq(1), LAPACK_INT))
     call ensure_rvec(ws_work, lwork)
     call DGEQRF(m, n, ws_a, lda, ws_tau, ws_work, lwork, info)
-    if(info < 0) then
-      write(*,*) 'Error 2 in qr_r: DGEQRF returned info = ', info
-      stop
+    if(info /= 0) then
+      call fatal_error('Error 2 in qr_r: DGEQRF failed.')
     end if
 
     do j = 1, int(n)
@@ -314,23 +304,19 @@ module linalg
     m2 = size(B, 1)
     n  = size(A, 2)
     if(size(B, 2) /= n) then
-      write(*,*) 'Error in subspace_svd: Column mismatch between A and B.'
-      stop
+      call fatal_error('Error in subspace_svd: Column mismatch between A and B.')
     end if
     if(m1 + m2 < n) then
-      write(*,*) 'Error in subspace_svd: m1 + m2 < n.'
-      stop
+      call fatal_error('Error in subspace_svd: m1 + m2 < n.')
     end if
     nb = min(m1, n)
     nb_int = int(nb)
     if(ns < 1 .or. ns > nb_int .or. size(s) < ns) then
-      write(*,*) 'Error in subspace_svd: Invalid ns or s too small.'
-      stop
+      call fatal_error('Error in subspace_svd: Invalid ns or s too small.')
     end if
     if(present(v)) then
       if(size(v, 1) < int(n) .or. size(v, 2) < ns) then
-        write(*,*) 'Error in subspace_svd: Dimension mismatch in v.'
-        stop
+        call fatal_error('Error in subspace_svd: Dimension mismatch in v.')
       end if
       jobz = 'S'
     else
@@ -338,8 +324,7 @@ module linalg
     end if
     if(present(Rmat)) then
       if(size(Rmat, 1) /= int(n) .or. size(Rmat, 2) /= int(n)) then
-        write(*,*) 'Error in subspace_svd: Dimension mismatch in Rmat.'
-        stop
+        call fatal_error('Error in subspace_svd: Dimension mismatch in Rmat.')
       end if
     end if
 
@@ -370,30 +355,33 @@ module linalg
 
       lwork = -1_LAPACK_INT
       call DGEQRF(m1, n, ws_a, lda_a, ws_tau, wq, lwork, info)
+      if(info /= 0) call fatal_error('Error in subspace_svd (DGEQRF A query): LAPACK error.')
       lq = nint(wq(1), LAPACK_INT)
       call DGEQRF(m2, n, ws_b, lda_b, ws_tau, wq, lwork, info)
+      if(info /= 0) call fatal_error('Error in subspace_svd (DGEQRF B query): LAPACK error.')
       lq = max(lq, nint(wq(1), LAPACK_INT))
       call DGEQRF(m3, n, ws_rst, lda_st, ws_tau, wq, lwork, info)
+      if(info /= 0) call fatal_error('Error in subspace_svd (DGEQRF Rst query): LAPACK error.')
       lq = max(lq, nint(wq(1), LAPACK_INT))
       call DORGQR(m3, n, n, ws_rst, lda_st, ws_tau, wq, lwork, info)
+      if(info /= 0) call fatal_error('Error in subspace_svd (DORGQR Rst query): LAPACK error.')
       lq = max(lq, nint(wq(1), LAPACK_INT))
       call DGESDD(jobz, n, n, ws_rst, lda_st, ws_sig, ws_u2, ldu, ws_vt, ldvt, &
                   wq, lwork, ws_iwork, info)
-      lq = max(lq, nint(wq(1), LAPACK_INT))
+      if(info /= 0) call fatal_error('Error in subspace_svd (DGESDD query): LAPACK error.')
+      lq = max(1_LAPACK_INT, lq, nint(wq(1), LAPACK_INT))
       call ensure_rvec(ws_work, lq)
 
       ws_a(1:m1, 1:n) = A
       call DGEQRF(m1, n, ws_a, lda_a, ws_tau, ws_work, lq, info)
       if(info /= 0) then
-        write(*,*) 'Error in subspace_svd (DGEQRF A): info = ', info
-        stop
+        call fatal_error('Error in subspace_svd (DGEQRF A): LAPACK error.')
       end if
 
       ws_b(1:m2, 1:n) = B
       call DGEQRF(m2, n, ws_b, lda_b, ws_tau, ws_work, lq, info)
       if(info /= 0) then
-        write(*,*) 'Error in subspace_svd (DGEQRF B): info = ', info
-        stop
+        call fatal_error('Error in subspace_svd (DGEQRF B): LAPACK error.')
       end if
 
       ws_rst(1:m3, 1:n) = zero
@@ -404,8 +392,7 @@ module linalg
 
       call DGEQRF(m3, n, ws_rst, lda_st, ws_tau, ws_work, lq, info)
       if(info /= 0) then
-        write(*,*) 'Error in subspace_svd (DGEQRF Rst): info = ', info
-        stop
+        call fatal_error('Error in subspace_svd (DGEQRF Rst): LAPACK error.')
       end if
 
       if(present(Rmat)) then
@@ -417,15 +404,13 @@ module linalg
 
       call DORGQR(m3, n, n, ws_rst, lda_st, ws_tau, ws_work, lq, info)
       if(info /= 0) then
-        write(*,*) 'Error in subspace_svd (DORGQR Rst): info = ', info
-        stop
+        call fatal_error('Error in subspace_svd (DORGQR Rst): LAPACK error.')
       end if
 
       call DGESDD(jobz, n, n, ws_rst, lda_st, ws_sig, ws_u2, ldu, ws_vt, ldvt, &
                   ws_work, lq, ws_iwork, info)
       if(info /= 0) then
-        write(*,*) 'Error in subspace_svd (DGESDD): info = ', info
-        stop
+        call fatal_error('Error in subspace_svd (DGESDD): LAPACK error.')
       end if
     else
       mtot = m1 + m2
@@ -434,20 +419,22 @@ module linalg
 
       lwork = -1_LAPACK_INT
       call DGEQRF(mtot, n, ws_rst, lda_st, ws_tau, wq, lwork, info)
+      if(info /= 0) call fatal_error('Error in subspace_svd (fallback DGEQRF query): LAPACK error.')
       lq = nint(wq(1), LAPACK_INT)
       call DORGQR(mtot, n, n, ws_rst, lda_st, ws_tau, wq, lwork, info)
+      if(info /= 0) call fatal_error('Error in subspace_svd (fallback DORGQR query): LAPACK error.')
       lq = max(lq, nint(wq(1), LAPACK_INT))
       call DGESDD(jobz, m1, n, ws_rst, lda_st, ws_sig, ws_u2, ldu, ws_vt, ldvt, &
                   wq, lwork, ws_iwork, info)
-      lq = max(lq, nint(wq(1), LAPACK_INT))
+      if(info /= 0) call fatal_error('Error in subspace_svd (fallback DGESDD query): LAPACK error.')
+      lq = max(1_LAPACK_INT, lq, nint(wq(1), LAPACK_INT))
       call ensure_rvec(ws_work, lq)
 
       ws_rst(1:m1, 1:n) = A
       ws_rst(m1+1:mtot, 1:n) = B
       call DGEQRF(mtot, n, ws_rst, lda_st, ws_tau, ws_work, lq, info)
       if(info /= 0) then
-        write(*,*) 'Error in subspace_svd (fallback DGEQRF): info = ', info
-        stop
+        call fatal_error('Error in subspace_svd (fallback DGEQRF): LAPACK error.')
       end if
 
       if(present(Rmat)) then
@@ -459,15 +446,13 @@ module linalg
 
       call DORGQR(mtot, n, n, ws_rst, lda_st, ws_tau, ws_work, lq, info)
       if(info /= 0) then
-        write(*,*) 'Error in subspace_svd (fallback DORGQR): info = ', info
-        stop
+        call fatal_error('Error in subspace_svd (fallback DORGQR): LAPACK error.')
       end if
 
       call DGESDD(jobz, m1, n, ws_rst, lda_st, ws_sig, ws_u2, ldu, ws_vt, ldvt, &
                   ws_work, lq, ws_iwork, info)
       if(info /= 0) then
-        write(*,*) 'Error in subspace_svd (fallback DGESDD): info = ', info
-        stop
+        call fatal_error('Error in subspace_svd (fallback DGESDD): LAPACK error.')
       end if
     end if
 
@@ -497,16 +482,13 @@ module linalg
     n = size(A,2)
     info = 0
     if(m < n) then
-      write(*,*) 'Error in qr0c: n cannot be larger than m here.'
-      stop
+      call fatal_error('Error in qr0c: n cannot be larger than m here.')
     end if
     if(size(Q,1) /= m .or. size(Q,2) /= n) then
-      write(*,*) 'Error in qr0c: Dimension mismatch in Q.'
-      stop
+      call fatal_error('Error in qr0c: Dimension mismatch in Q.')
     end if
     if(size(R,1) /= n .or. size(R,2) /= n) then
-      write(*,*) 'Error in qr0c: Dimension mismatch in R.'
-      stop
+      call fatal_error('Error in qr0c: Dimension mismatch in R.')
     end if
     ! lda should be >= m. It's worthwhile to choose it to be a multiple of 16
     if(mod(m,16) == 0) then
@@ -520,13 +502,15 @@ module linalg
     ! first determine the optimal LWORK
     lwork = -1
     call ZGEQRF(m,n,A2,lda,tau,work,lwork,info)
-    lwork = nint(real(work(1)))
+    if(info /= 0) then
+      call fatal_error('Error 1 in qr0c: ZGEQRF workspace query failed.')
+    end if
+    lwork = max(1_LAPACK_INT, nint(real(work(1)), LAPACK_INT))
     deallocate(work)
     allocate(work(lwork))
     call ZGEQRF(m,n,A2,lda,tau,work,lwork,info)
-    if(info < 0) then
-      write(*,*) 'Error in qr0c: ZGEQRF returned info = ',info
-      stop
+    if(info /= 0) then
+      call fatal_error('Error in qr0c: ZGEQRF failed.')
     end if
     ! get the upper triangular matrix R
     do i = 1,n
@@ -537,9 +521,8 @@ module linalg
     end do
     ! get n leading columns of the matrix Q
     call ZUNGQR(m,n,n,A2,lda,tau,work,lwork,info)
-    if(info < 0) then
-      write(*,*) 'Error in qr0c: ZUNGQR returned info = ',info
-      stop
+    if(info /= 0) then
+      call fatal_error('Error in qr0c: ZUNGQR failed.')
     end if
     Q = A2(1:m,1:n)
     deallocate(A2,tau,work)
@@ -557,22 +540,22 @@ module linalg
     m = size(A,1)
     n = size(A,2)
     if(m < n) then
-      write(*,*) 'Error in qr0r: n cannot be larger than m here.'
-      stop
+      call fatal_error('Error in qr0r: n cannot be larger than m here.')
     end if
     if(size(Q,1) /= m .or. size(Q,2) /= n) then
-      write(*,*) 'Error in qr0r: Dimension mismatch in Q.'
-      stop
+      call fatal_error('Error in qr0r: Dimension mismatch in Q.')
     end if
     if(size(R,1) /= n .or. size(R,2) /= n) then
-      write(*,*) 'Error in qr0r: Dimension mismatch in R.'
-      stop
+      call fatal_error('Error in qr0r: Dimension mismatch in R.')
     end if
     Q = A
     do j = 1,n
       do i = 1,j-1
         Q(:,j) = Q(:,j) - projr(Q(:,i),Q(:,j))
       end do
+      if(norm(Q(:,j)) <= beta/eps) then
+        call fatal_error('Error in qr0r: Linearly dependent columns.')
+      end if
       Q(:,j) = Q(:,j)/norm(Q(:,j))
     end do
     R = matmul(transpose(Q),A)
@@ -605,16 +588,13 @@ module linalg
     nb = min(m,n)
     info = 0
     if(size(u,1) /= m .or. size(u,2) /= nb) then
-      write(*,*) 'Error in svd: Wrong dimensions of u.'
-      stop
+      call fatal_error('Error in svddcmpr: Wrong dimensions of u.')
     end if
     if(size(v,1) /= n .or. size(v,2) /= nb) then
-      write(*,*) 'Error in svd: Wrong dimensions of v.'
-      stop
+      call fatal_error('Error in svddcmpr: Wrong dimensions of v.')
     end if
     if(size(s) /= nb) then
-      write(*,*) 'Error in svd: Wrong dimension of s.'
-      stop
+      call fatal_error('Error in svddcmpr: Wrong dimension of s.')
     end if
 
     ! lda should be >= m. It's worthwhile to choose it to be a multiple
@@ -651,15 +631,17 @@ module linalg
     allocate(work(1))
     lwork = -1
     call ZGESVD('S','S',m,n,A2,lda,sig,u2,ldu,vt,ldvt,work,lwork,RWORK,info)
-    lwork = nint(real(work(1)))
+    if(info /= 0) then
+      call fatal_error('Error in svddcmpc: ZGESVD workspace query failed.')
+    end if
+    lwork = max(1_LAPACK_INT, nint(real(work(1)), LAPACK_INT))
     deallocate(work)
     allocate(work(lwork))
 
     ! calculate the decomposition
     call ZGESVD('S','S',m,n,A2,lda,sig,u2,ldu,vt,ldvt,work,lwork,RWORK,info)
     if(info /= 0) then
-      write(*,*) 'Error in svd. ZGESVD returns info = ',info
-      stop
+      call fatal_error('Error in svddcmpc: ZGESVD failed.')
     end if
 
     ! output
@@ -698,12 +680,10 @@ subroutine rsvddcmpc(A,s,v)
     info = 0
     
     if(size(v,1) /= n .or. size(v,2) /= nb) then
-      write(*,*) 'Error in svd: Wrong dimensions of v.'
-      stop
+      call fatal_error('Error in rsvddcmpc: Wrong dimensions of v.')
     end if
     if(size(s) /= nb) then
-      write(*,*) 'Error in svd: Wrong dimension of s.'
-      stop
+      call fatal_error('Error in rsvddcmpc: Wrong dimension of s.')
     end if
 
     ! lda should be >= m. It's worthwhile to choose it to be a multiple
@@ -736,15 +716,17 @@ subroutine rsvddcmpc(A,s,v)
     allocate(work(1))
     lwork = -1
     call ZGESVD('N','S',m,n,A2,lda,sig,u2,ldu,vt,ldvt,work,lwork,RWORK,info)
-    lwork = nint(real(work(1)))
+    if(info /= 0) then
+      call fatal_error('Error in rsvddcmpc: ZGESVD workspace query failed.')
+    end if
+    lwork = max(1_LAPACK_INT, nint(real(work(1)), LAPACK_INT))
     deallocate(work)
     allocate(work(lwork))
 
     ! calculate the decomposition
     call ZGESVD('N','S',m,n,A2,lda,sig,u2,ldu,vt,ldvt,work,lwork,RWORK,info)
     if(info /= 0) then
-      write(*,*) 'Error in svd. ZGESVD returns info = ',info
-      stop
+      call fatal_error('Error in rsvddcmpc: ZGESVD failed.')
     end if
 
     ! output
@@ -780,12 +762,10 @@ subroutine rsvddcmpc(A,s,v)
     info = 0
 
     if(size(v,1) /= int(n) .or. size(v,2) /= nb_int) then
-      write(*,*) 'Error in svd: Wrong dimensions of v.'
-      stop
+      call fatal_error('Error in rsvddcmpr: Wrong dimensions of v.')
     end if
     if(size(s) /= nb_int) then
-      write(*,*) 'Error in svd: Wrong dimension of s.'
-      stop
+      call fatal_error('Error in rsvddcmpr: Wrong dimension of s.')
     end if
 
     call ensure_rmat(ws_a, m, n)
@@ -802,13 +782,15 @@ subroutine rsvddcmpc(A,s,v)
     lwork = -1_LAPACK_INT
     call DGESDD('S', m, n, ws_a, lda, ws_sig, ws_u2, ldu, ws_vt, ldvt, &
                 wq, lwork, ws_iwork, info)
-    lwork = nint(wq(1), LAPACK_INT)
+    if(info /= 0) then
+      call fatal_error('Error in rsvddcmpr: DGESDD workspace query failed.')
+    end if
+    lwork = max(1_LAPACK_INT, nint(wq(1), LAPACK_INT))
     call ensure_rvec(ws_work, lwork)
     call DGESDD('S', m, n, ws_a, lda, ws_sig, ws_u2, ldu, ws_vt, ldvt, &
                 ws_work, lwork, ws_iwork, info)
     if(info /= 0) then
-      write(*,*) 'Error in rsvddcmpr. DGESDD returns info = ',info
-      stop
+      call fatal_error('Error in rsvddcmpr: DGESDD failed.')
     end if
 
     do i = 1, nb_int
@@ -844,16 +826,13 @@ subroutine rsvddcmpc(A,s,v)
     nb = min(m,n)
     info = 0
     if(size(u,1) /= m .or. size(u,2) /= nb) then
-      write(*,*) 'Error in svd: Wrong dimensions of u.'
-      stop
+      call fatal_error('Error in svddcmpr: Wrong dimensions of u.')
     end if
     if(size(v,1) /= n .or. size(v,2) /= nb) then
-      write(*,*) 'Error in svd: Wrong dimensions of v.'
-      stop
+      call fatal_error('Error in svddcmpr: Wrong dimensions of v.')
     end if
     if(size(s) /= nb) then
-      write(*,*) 'Error in svd: Wrong dimension of s.'
-      stop
+      call fatal_error('Error in svddcmpr: Wrong dimension of s.')
     end if
 
     ! lda should be >= m. It's worthwhile to choose it to be a multiple
@@ -890,14 +869,16 @@ subroutine rsvddcmpc(A,s,v)
     allocate(work(1))
     lwork = -1
     call DGESVD('S','S',m,n,A2,lda,sig,u2,ldu,vt,ldvt,work,lwork,info)
-    lwork = nint(real(work(1)))
+    if(info /= 0) then
+      call fatal_error('Error in svddcmpr: DGESVD workspace query failed.')
+    end if
+    lwork = max(1_LAPACK_INT, nint(real(work(1)), LAPACK_INT))
     deallocate(work)
     allocate(work(lwork))
     ! calculate the decomposition
     call DGESVD('S','S',m,n,A2,lda,sig,u2,ldu,vt,ldvt,work,lwork,info)
     if(info /= 0) then
-      write(*,*) 'Error in svd. DGESVD returns info = ',info
-      stop
+      call fatal_error('Error in svddcmpr: DGESVD failed.')
     end if
 
     ! output
@@ -939,9 +920,7 @@ subroutine rsvddcmpc(A,s,v)
       nsig = nb
     end if
     if(size(s) < nsig) then
-      write(*,*) 'Error in svdlist: Output array s too small.'
-      write(*,*) 'size(s) nsig',size(s),nsig
-      stop
+      call fatal_error('Error in svdlistc: Output array s too small.')
     end if
     ! lda should be >= m. It's worthwhile to choose it to be a multiple of 16
     if(mod(m,16) == 0) then
@@ -962,14 +941,16 @@ subroutine rsvddcmpc(A,s,v)
     ldvt = 1
     lwork = -1
     call ZGESVD('N','N',m,n,A2,lda,sig,u,ldu,vt,ldvt,work,lwork,RWORK,info)
-    lwork = nint(real(work(1)))
+    if(info /= 0) then
+      call fatal_error('Error in svdlistc: ZGESVD workspace query failed.')
+    end if
+    lwork = max(1_LAPACK_INT, nint(real(work(1)), LAPACK_INT))
     deallocate(work)
     allocate(work(lwork))
     ! get the singular values
     call ZGESVD('N','N',m,n,A2,lda,sig,u,ldu,vt,ldvt,work,lwork,RWORK,info)
     if(info /= 0) then
-      write(*,*) 'Error in svdlistc. ZGESVD returns info = ',info
-      stop
+      call fatal_error('Error in svdlistc: ZGESVD failed.')
     end if
     ! sort 
     call sort(nb,sig,sig2,ix)
@@ -1000,9 +981,10 @@ subroutine rsvddcmpc(A,s,v)
       nsig = nb_int
     end if
     if(size(s) < nsig) then
-      write(*,*) 'Error in svdlist: Output array s too small.'
-      write(*,*) 'size(s) nsig',size(s),nsig
-      stop
+      call fatal_error('Error in svdlistr: Output array s too small.')
+    end if
+    if(nb == 0_LAPACK_INT .or. nsig < 1) then
+      call fatal_error('Error in svdlistr: Invalid matrix dimensions or ns.')
     end if
 
     call ensure_rmat(ws_a, m, n)
@@ -1016,13 +998,15 @@ subroutine rsvddcmpc(A,s,v)
     lwork = -1_LAPACK_INT
     call DGESDD('N', m, n, ws_a, lda, ws_sig, u_dum, ldu, vt_dum, ldvt, &
                 wq, lwork, ws_iwork, info)
-    lwork = nint(wq(1), LAPACK_INT)
+    if(info /= 0) then
+      call fatal_error('Error in svdlistr: DGESDD workspace query failed.')
+    end if
+    lwork = max(1_LAPACK_INT, nint(wq(1), LAPACK_INT))
     call ensure_rvec(ws_work, lwork)
     call DGESDD('N', m, n, ws_a, lda, ws_sig, u_dum, ldu, vt_dum, ldvt, &
                 ws_work, lwork, ws_iwork, info)
     if(info /= 0) then
-      write(*,*) 'Error in svdlistr. DGESDD returns info = ',info
-      stop
+      call fatal_error('Error in svdlistr: DGESDD failed.')
     end if
 
     do i = 1, nsig
@@ -1060,9 +1044,7 @@ subroutine rsvddcmpc(A,s,v)
       nsig = nb
     end if
     if(size(s) < nsig) then
-      write(*,*) 'Error in svdlist: Output array s too small.'
-      write(*,*) 'size(s) nsig',size(s),nsig
-      stop
+      call fatal_error('Error in svdlist3: Output array s too small.')
     end if
     ! lda should be >= m. It's worthwhile to choose it to be a multiple of 16
     if(mod(m,16) == 0) then
@@ -1082,14 +1064,16 @@ subroutine rsvddcmpc(A,s,v)
     ldvt = 1
     lwork = -1
     call ZGESDD('N',m,n,A2,lda,sig,u,ldu,vt,ldvt,work,lwork,rwork,iwork,info)
-    lwork = nint(real(work(1)))
+    if(info /= 0) then
+      call fatal_error('Error in svdlist3: ZGESDD workspace query failed.')
+    end if
+    lwork = max(1_LAPACK_INT, nint(real(work(1)), LAPACK_INT))
     deallocate(work)
     allocate(work(lwork))
     ! get the singular values
     call ZGESDD('N',m,n,A2,lda,sig,u,ldu,vt,ldvt,work,lwork,rwork,iwork,info)
     if(info /= 0) then
-      write(*,*) 'Error in svdlist3. ZGESDD returns info = ',info
-      stop
+      call fatal_error('Error in svdlist3: ZGESDD failed.')
     end if
     ! sort 
     call sort(nb,sig,sig2,ix)
@@ -1105,8 +1089,7 @@ subroutine rsvddcmpc(A,s,v)
     complex(WP), dimension(size(u)) :: a0
     complex(WP) :: z
     if(size(u) /= size(v)) then
-      write(*,*) 'Error in proj: Input vectors have different lengths.'
-      stop
+      call fatal_error('Error in proj: Input vectors have different lengths.')
     end if
     z = dot_product(u,v)/dot_product(u,u)
     a0 = z*u
@@ -1148,11 +1131,16 @@ subroutine rsvddcmpc(A,s,v)
     integer :: m, j
     m = size(R,1)
     if(size(R,2) /= m .or. size(v) /= m .or. size(w) /= m) then
-      write(*,*) 'Error in rlinsolve: Dimension mismatch.'
-      stop
+      call fatal_error('Error in rlinsolver: Dimension mismatch.')
+    end if
+    if(abs(R(m,m)) <= beta/eps) then
+      call fatal_error('Error in rlinsolver: Zero diagonal element in R.')
     end if
     w(m) = v(m)/R(m,m)
     do j = m-1,1,-1
+      if(abs(R(j,j)) <= beta/eps) then
+        call fatal_error('Error in rlinsolver: Zero diagonal element in R.')
+      end if
       w(j) = (v(j)-sum(R(j,j+1:m)*w(j+1:m)))/R(j,j)
     end do
     return
@@ -1167,11 +1155,16 @@ subroutine rsvddcmpc(A,s,v)
     integer :: m, j
     m = size(R,1)
     if(size(R,2) /= m .or. size(v) /= m .or. size(w) /= m) then
-      write(*,*) 'Error in rlinsolve: Dimension mismatch.'
-      stop
+      call fatal_error('Error in rlinsolvec: Dimension mismatch.')
+    end if
+    if(abs(R(m,m)) <= beta/eps) then
+      call fatal_error('Error in rlinsolver: Zero diagonal element in R.')
     end if
     w(m) = v(m)/R(m,m)
     do j = m-1,1,-1
+      if(abs(R(j,j)) <= beta/eps) then
+        call fatal_error('Error in rlinsolver: Zero diagonal element in R.')
+      end if
       w(j) = (v(j)-sum(R(j,j+1:m)*w(j+1:m)))/R(j,j)
     end do
     return
@@ -1258,16 +1251,14 @@ subroutine rsvddcmpc(A,s,v)
     external :: ZHEEV
     n = size(A,1)
     if(size(A,2) /= n) then
-      write(*,*) 'Error in eigval: A is not a square matrix.'
-      stop
+      call fatal_error('Error in eigval: A is not a square matrix.')
     end if
     lwork = 2*n
     allocate(work(lwork),rwork(max(1,3*n-2)))
     A2 = A
     call ZHEEV('N','U',n,A2,n,x,work,lwork,rwork,info)
     if(info /= 0) then
-      write(*,*) 'Error in eigval. ZHEEV returns info = ',info
-      stop
+      call fatal_error('Error in eigval: ZHEEV failed.')
     end if
     deallocate(work,rwork)
     return
@@ -1288,8 +1279,7 @@ subroutine rsvddcmpc(A,s,v)
     external :: ZGEEV
     n = size(A,1)
     if(size(A,2) /= n) then
-      write(*,*) 'Error in eigval2: A is not a square matrix.'
-      stop
+      call fatal_error('Error in eigval2: A is not a square matrix.')
     end if
     lwork = 3*n
     allocate(work(lwork),rwork(2*n))
@@ -1297,8 +1287,7 @@ subroutine rsvddcmpc(A,s,v)
     lda = 1
     call ZGEEV('N','N',n,A2,n,x,vl,lda,vr,lda,work,lwork,rwork,info)
     if(info /= 0) then
-      write(*,*) 'Error in eigval. ZGEEV returns info = ',info
-      stop
+      call fatal_error('Error in eigval2: ZGEEV failed.')
     end if
     deallocate(work,rwork)
     return
@@ -1339,8 +1328,7 @@ subroutine rsvddcmpc(A,s,v)
     d = C(1,1)
     !print *,'determinant ',d
     if(abs(d) < eps) then
-      write(*,*) 'Error in inv3x3: The matrix is singular.'
-      stop
+      call fatal_error('Error in inv3x3: The matrix is singular.')
     end if
     ! final result
     B = B/d
@@ -1355,8 +1343,7 @@ subroutine rsvddcmpc(A,s,v)
     ! determinant
     d = A(1,1)*A(2,2)-A(1,2)*A(2,1)
     if(abs(d) < eps) then
-      write(*,*) 'Error in inv2x2: The matrix is singular.'
-      stop
+      call fatal_error('Error in inv2x2: The matrix is singular.')
     end if
     B = reshape( (/ A(2,2),-A(2,1),-A(1,2),A(1,1) /), (/2,2/) )
     B = B/d
@@ -1372,16 +1359,14 @@ subroutine rsvddcmpc(A,s,v)
     external :: ZGESV ! LAPACK routine
     n = size(A,1)
     if(size(A,2) /= n .or. size(B,1) /= n .or. size(B,2) /= n) then
-      write(*,*) 'Error in invmul. Wrong dimensions.'
-      stop
+      call fatal_error('Error in invmul: Wrong dimensions.')
     end if
     allocate(ipiv(n))
     D = A
     C = B
     call ZGESV(n,n,D,n,ipiv,C,n,info)
     if(info /= 0) then
-      write(*,*) 'Error in invmul: ZGESV returns info = ',info
-      stop
+      call fatal_error('Error in invmul: ZGESV failed.')
     end if
     deallocate(ipiv)
     return
