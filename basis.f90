@@ -22,7 +22,7 @@ module basis
   implicit none
 
   private
-  public :: fz, fz_both, rfun1
+  public :: fz, fz_both, fz_both_real, rfun1, rfun_both_sorted
 
   contains
 
@@ -213,6 +213,95 @@ module basis
     deallocate(rs,ix,theta,is_neg)
     return
   end subroutine fz_both
+
+
+  subroutine fz_both_real(ell,lam,N,r,t,rtol,atol,f,dfr,dft)
+    ! Calculate both antisymmetric (columns 1:2*N+1) and symmetric
+    ! (columns 2*N+2:4*N+2) basis functions and derivatives directly in the
+    ! real cos/sin basis matching surface::toreal.
+    use util, only : sort
+    real(WP), intent(in) :: lam,ell,rtol,atol
+    integer, intent(in) :: N
+    real(WP), dimension(:), intent(in) :: r,t
+    real(WP), dimension(:,:), intent(out) :: f,dfr,dft
+
+    real(WP), dimension(:), allocatable :: rs,theta,p0,dp0,p1,dp1,cm,sm
+    integer, dimension(:), allocatable :: ix
+    logical, dimension(:), allocatable :: is_neg
+    real(WP) :: freq
+    integer :: m,nz,i,c0,c1
+
+    nz = size(r)
+    if(size(t) /= nz .or. &
+      size(f,1) /= nz .or. size(dfr,1) /= nz .or. size(dft,1) /= nz .or. &
+      size(f,2) /= 2*(2*N+1) .or. size(dfr,2) /= 2*(2*N+1) .or. &
+      size(dft,2) /= 2*(2*N+1)) then
+      write(*,*) 'Error in fz_both_real: Wrong dimensions.'
+      stop
+    end if
+
+    allocate(rs(nz),ix(nz),theta(nz),is_neg(nz))
+    call sort(abs(r),rs,ix)
+    theta = twopi*t/ell
+    is_neg = (r < zero)
+    c0 = N + 1
+    c1 = 3*N + 2
+
+!$omp parallel do default(shared) private(m,i,p0,dp0,p1,dp1,cm,sm,freq) schedule(dynamic,1)
+    do m = 0,N
+      allocate(p0(nz),dp0(nz),p1(nz),dp1(nz),cm(nz),sm(nz))
+      call rfun_taylor_sorted(m,ell,lam,rs,ix,rtol,atol,p0,dp0,p1,dp1)
+      do i = 1,nz
+        if(is_neg(i)) then
+          p0(i) = -p0(i)
+          dp1(i) = -dp1(i)
+        end if
+      end do
+
+      if(m == 0) then
+        f(:,c0) = p0
+        dfr(:,c0) = dp0
+        dft(:,c0) = zero
+        f(:,c1) = p1
+        dfr(:,c1) = dp1
+        dft(:,c1) = zero
+      else
+        freq = twopi*real(m,wp)/ell
+        cm = roottwo*cos(real(m,wp)*theta)
+        sm = roottwo*sin(real(m,wp)*theta)
+
+        f(:,c0+m)   = p0*cm
+        dfr(:,c0+m) = dp0*cm
+        f(:,c0-m)   = p0*sm
+        dfr(:,c0-m) = dp0*sm
+        dft(:,c0+m) = -freq*f(:,c0-m)
+        dft(:,c0-m) =  freq*f(:,c0+m)
+
+        f(:,c1+m)   = p1*cm
+        dfr(:,c1+m) = dp1*cm
+        f(:,c1-m)   = p1*sm
+        dfr(:,c1-m) = dp1*sm
+        dft(:,c1+m) = -freq*f(:,c1-m)
+        dft(:,c1-m) =  freq*f(:,c1+m)
+      end if
+      deallocate(p0,dp0,p1,dp1,cm,sm)
+    end do
+!$omp end parallel do
+
+    deallocate(rs,ix,theta,is_neg)
+    return
+  end subroutine fz_both_real
+
+
+  subroutine rfun_both_sorted(m,ell,lam,rs,ix,rtol,atol,p0,dp0,p1,dp1)
+    ! Public wrapper around rfun_taylor_sorted for pre-sorted nonnegative radii.
+    integer, intent(in) :: m
+    real(WP), intent(in) :: ell,lam,rtol,atol
+    real(WP), dimension(:), intent(in) :: rs
+    integer, dimension(:), intent(in) :: ix
+    real(WP), dimension(:), intent(out) :: p0,dp0,p1,dp1
+    call rfun_taylor_sorted(m,ell,lam,rs,ix,rtol,atol,p0,dp0,p1,dp1)
+  end subroutine rfun_both_sorted
 
 
   subroutine rfun1(iflag,m,ell,lam,r,rtol,atol,p,dp)

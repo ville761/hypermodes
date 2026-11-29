@@ -126,17 +126,18 @@ module surface
   ! number of boundary conditions
   integer :: nbc
 
-  ! the matrix of differences used in the method
-  complex(WP), dimension(:,:), allocatable :: Amat
-
-  ! the matrix of all boundary data
-  complex(WP), dimension(:,:), allocatable :: Bmat
-
-  ! and its real counterparts
+  ! real boundary matrices used in the method
   real(WP), dimension(:,:), allocatable :: Amatr
-
-  ! and its real counterparts
   real(WP), dimension(:,:), allocatable :: Bmatr
+
+  ! precomputed real assembly geometry, trig tables, and reusable buffers
+  real(WP), dimension(:), allocatable :: sqrt_wi, sqrt_w2, sqrt_w3
+  real(WP), dimension(:), allocatable :: rs_all
+  integer, dimension(:), allocatable :: ix_all
+  logical, dimension(:), allocatable :: is_neg_b
+  real(WP), dimension(:,:), allocatable :: cos_b, sin_b
+  real(WP), dimension(:,:), allocatable :: f_b, dfr_b, dft_b, dfn_b, dftan_b
+  real(WP), dimension(:,:), allocatable :: fp0_buf, fp1_buf
 
   ! normalization constant for the basis function
   ! this will be the L^2 Norm over a cylinder inscribed in the surface
@@ -197,13 +198,15 @@ module surface
   subroutine init(ell1_,ell2_,ell3_,t1_,t2_,t3_,n_,nb1_,nr_,rc_, &
     rtol_,atol_,tans_,lam1_,ode_method_)
     ! subroutine which initializes the module data
+    use util, only : sort
     real(WP), intent(in) :: ell1_,ell2_,ell3_,rc_,t1_,t2_,t3_,rtol_,atol_
     integer, intent(in) :: n_,nb1_,nr_
     logical, intent(in) :: tans_
     real(WP), intent(in), optional :: lam1_
     integer, intent(in), optional :: ode_method_
   
-    integer :: Nnew, nb1new
+    integer :: nall, m
+    real(WP), dimension(:), allocatable :: r_all, theta_b
 
     ell1 = ell1_
     ell2 = ell2_
@@ -256,13 +259,55 @@ module surface
       nbc = nbc+nzb2+nzb3+2*nzbi
     end if
 
-    ! dimensions of matrix Amat, used in the method
+    ! dimensions of matrix Amatr, used in the method
     n1 = nbc   
     n2 = nm
-    allocate(Amat(n1,n2))
-    allocate(Bmat(2*n1,n2))
     allocate(Amatr(n1,n2))
     allocate(Bmatr(2*n1,n2))
+
+    ! Precompute sqrt quadrature weights, sorted radii, and real trig tables
+    if(allocated(sqrt_wi)) deallocate(sqrt_wi)
+    if(allocated(sqrt_w2)) deallocate(sqrt_w2)
+    if(allocated(sqrt_w3)) deallocate(sqrt_w3)
+    if(allocated(rs_all)) deallocate(rs_all)
+    if(allocated(ix_all)) deallocate(ix_all)
+    if(allocated(is_neg_b)) deallocate(is_neg_b)
+    if(allocated(cos_b)) deallocate(cos_b)
+    if(allocated(sin_b)) deallocate(sin_b)
+    if(allocated(f_b)) deallocate(f_b)
+    if(allocated(dfr_b)) deallocate(dfr_b)
+    if(allocated(dft_b)) deallocate(dft_b)
+    if(allocated(dfn_b)) deallocate(dfn_b)
+    if(allocated(dftan_b)) deallocate(dftan_b)
+    if(allocated(fp0_buf)) deallocate(fp0_buf)
+    if(allocated(fp1_buf)) deallocate(fp1_buf)
+
+    allocate(sqrt_wi(nzbi), sqrt_w2(nzb2), sqrt_w3(nzb3))
+    sqrt_wi = sqrt(wi)
+    sqrt_w2 = sqrt(w2)
+    sqrt_w3 = sqrt(w3)
+
+    nall = 2*nb + nr
+    allocate(r_all(nall), rs_all(nall), ix_all(nall), is_neg_b(2*nb), theta_b(2*nb))
+    r_all(1:nb)          = rb_r(1:nb)
+    r_all(nb+1:2*nb)     = rb_l(1:nb)
+    r_all(2*nb+1:nall)   = rp(1:nr)
+    call sort(abs(r_all), rs_all, ix_all)
+    is_neg_b(1:nb)       = (rb_r(1:nb) < zero)
+    is_neg_b(nb+1:2*nb)  = (rb_l(1:nb) < zero)
+    theta_b(1:nb)        = twopi * tb_r(1:nb) / ell1
+    theta_b(nb+1:2*nb)   = twopi * (tb_l(1:nb) / ell1 + tw1)
+
+    allocate(cos_b(2*nb, N), sin_b(2*nb, N))
+    do m = 1, N
+      cos_b(:, m) = roottwo * cos(real(m, wp) * theta_b)
+      sin_b(:, m) = roottwo * sin(real(m, wp) * theta_b)
+    end do
+    deallocate(r_all, theta_b)
+
+    allocate(f_b(2*nb, nm), dfr_b(2*nb, nm), dft_b(2*nb, nm), dfn_b(2*nb, nm), dftan_b(2*nb, nm))
+    allocate(fp0_buf(nr, 0:N), fp1_buf(nr, 0:N))
+
     ! volume of the cylinder
     Vol = 2.0_wp*ell1*rc
 
@@ -763,9 +808,9 @@ subroutine writeevec(lam,sig0,nsig,nouf)
     allocate(w(n2,nsig))
 
     call getAB(lam)
-    n12 = size(Amat,1)
-    n22 = size(Amat,2)
-    nb11 = size(Bmat,1)
+    n12 = size(Amatr,1)
+    n22 = size(Amatr,2)
+    nb11 = size(Bmatr,1)
     allocate(s(ns))
     allocate(v(n22,ns))
     allocate(sw1(nb11,nsig))
@@ -929,8 +974,8 @@ subroutine writeerror(lam,sig0,nsig,nouf,fm2)
     allocate(error(nsig))
 
     call getAB(lam)
-    n12 = size(Amat,1)
-    n22 = size(Amat,2)
+    n12 = size(Amatr,1)
+    n22 = size(Amatr,2)
     allocate(s(ns))
     allocate(v(n22,ns))
     allocate(Rmat(n22,n22))
@@ -997,9 +1042,9 @@ subroutine writeerror(lam,sig0,nsig,nouf,fm2)
     allocate(w(n2,nsig))
 
     call getAB(lam)
-    n12 = size(Amat,1)
-    n22 = size(Amat,2)
-    nb11 = size(Bmat,1)
+    n12 = size(Amatr,1)
+    n22 = size(Amatr,2)
+    nb11 = size(Bmatr,1)
     allocate(s(ns))
     allocate(v(n22,ns))
     allocate(sw1(nb11,nsig))
@@ -1309,100 +1354,82 @@ subroutine setgrid()
  
 
   subroutine getAB(lam)
-    ! construct matrices A and B
-    ! matrix A contains the difference of function values, tangential derivatives
-    ! and their normal derivatives along the glued sides,
-    ! the matrix B contains the values
-    ! of the function and its normal and tangential derivatives at the boundary
-    ! points.
-    ! this also keeps track of the symplectic relation on the boundary data space
-    ! hidden in the structure of the matrix B
+    ! Construct real matrices Amatr and Bmatr directly in the real cos/sin basis.
+    ! Amatr contains weighted differences of function values, normal derivatives,
+    ! and (optionally) tangential derivatives along the glued sides.
+    ! Bmatr contains the weighted boundary values on both sides individually and
+    ! tracks the symplectic pairing via sympl/dsympl.
 
-    use basis, only : fz_both
+    use basis, only : rfun_both_sorted
     use util, only : fderiv
     real(WP), intent(in) :: lam
-    integer :: ib,im,irow,m,nall,symplcounter
-    real(WP), dimension(:), allocatable :: r,t
-    complex(WP), dimension(:,:), allocatable :: f,dfr,dft,fp
-    complex(WP), dimension(:,:), allocatable :: f_r,dfr_r,dft_r,dfn_r,dftan_r
-    complex(WP), dimension(:,:), allocatable :: f_l,dfr_l,dft_l,dfn_l,dftan_l
-    complex(WP) :: twist1
+    integer :: ib, i, irow, m, nall, symplcounter, c0, c1, nb_2
+    integer :: ir, il, irr, ilr
+    real(WP) :: freq, nrm0, nrm1, sw
+    real(WP), dimension(:), allocatable :: p0, dp0, p1, dp1
 
-    Amat = 0.0_wp
-    Bmat = 0.0_wp
+    Amatr = zero
+    Bmatr = zero
 
-    allocate(f_r(nb,nm),dfr_r(nb,nm),dft_r(nb,nm),dfn_r(nb,nm),dftan_r(nb,nm))
-    allocate(f_l(nb,nm),dfr_l(nb,nm),dft_l(nb,nm),dfn_l(nb,nm),dftan_l(nb,nm))
-    allocate(fp(nr,nm))
- 
-    !----------------------------------------------------------------------------!
-    ! get the values of the basis functions and their derivatives at the         !
-    ! boundary points. Here, r,t,f,dfr,dft contain all the required values of r, !
-    ! t,f,dfr and dft.                                                           !
-    !----------------------------------------------------------------------------!
+    nall = 2*nb + nr
+    nb_2 = 2*nb
+    c0 = N + 1
+    c1 = 3*N + 2
 
-    nall = 2*nb+nr
-    allocate(r(nall),t(nall),f(nall,nm),dfr(nall,nm),dft(nall,nm))
+!$omp parallel do default(shared) private(m,i,p0,dp0,p1,dp1,freq) schedule(dynamic,1)
+    do m = 0, N
+      allocate(p0(nall), dp0(nall), p1(nall), dp1(nall))
+      call rfun_both_sorted(m, ell1, lam, rs_all, ix_all, rtol, atol, p0, dp0, p1, dp1)
+      fp0_buf(:, m) = p0(nb_2+1:nall)
+      fp1_buf(:, m) = p1(nb_2+1:nall)
+      do i = 1, nb_2
+        if(is_neg_b(i)) then
+          p0(i) = -p0(i)
+          dp1(i) = -dp1(i)
+        end if
+      end do
+      if(m == 0) then
+        f_b(:, c0)   = p0(1:nb_2)
+        dfr_b(:, c0) = dp0(1:nb_2)
+        dft_b(:, c0) = zero
+        f_b(:, c1)   = p1(1:nb_2)
+        dfr_b(:, c1) = dp1(1:nb_2)
+        dft_b(:, c1) = zero
+      else
+        freq = twopi * real(m, wp) / ell1
+        f_b(:, c0+m)   = p0(1:nb_2) * cos_b(:, m)
+        dfr_b(:, c0+m) = dp0(1:nb_2) * cos_b(:, m)
+        f_b(:, c0-m)   = p0(1:nb_2) * sin_b(:, m)
+        dfr_b(:, c0-m) = dp0(1:nb_2) * sin_b(:, m)
+        dft_b(:, c0+m) = -freq * f_b(:, c0-m)
+        dft_b(:, c0-m) =  freq * f_b(:, c0+m)
 
-    r(1:nb)                 = rb_r(1:nb)
-    t(1:nb)                 = tb_r(1:nb)
-    r(nb+1:2*nb)            = rb_l(1:nb)
-    t(nb+1:2*nb)            = tb_l(1:nb)
-    r(2*nb+1:2*nb+nr) = rp
-    t(2*nb+1:2*nb+nr) = tp
-
-    ! calculate both the symmetric and antisymmetric basis functions on
-    ! all the points
-
-    call fz_both(ell1,lam,N,r,t,rtol,atol,f,dfr,dft)
-
-    ! retrieve the individual arrays
-    f_r   = f(1:nb,:)
-    f_l   = f(nb+1:2*nb,:)
-    fp    = f(2*nb+1:2*nb+nr,:)
-    dfr_r = dfr(1:nb,:)
-    dft_r = dft(1:nb,:)
-    dfr_l = dfr(nb+1:2*nb,:)
-    dft_l = dft(nb+1:2*nb,:)
-
-    !--------------------------------------------------------------------!
-    ! apply the first twisting parameter to get the corresponding values !
-    ! on the left-hand side                                              !
-    !--------------------------------------------------------------------!
-
-    ! antisymmetric functions
-    do m = -N,N
-      twist1 = exp(twopi*iu*tw1*real(m,wp))
-      im = m+N+1
-      f_l(:,im) = f_l(1:nb,im)*twist1
-      dfr_l(:,im) = dfr_l(1:nb,im)*twist1
-      dft_l(:,im) = dft_l(1:nb,im)*twist1
+        f_b(:, c1+m)   = p1(1:nb_2) * cos_b(:, m)
+        dfr_b(:, c1+m) = dp1(1:nb_2) * cos_b(:, m)
+        f_b(:, c1-m)   = p1(1:nb_2) * sin_b(:, m)
+        dfr_b(:, c1-m) = dp1(1:nb_2) * sin_b(:, m)
+        dft_b(:, c1+m) = -freq * f_b(:, c1-m)
+        dft_b(:, c1-m) =  freq * f_b(:, c1+m)
+      end if
+      deallocate(p0, dp0, p1, dp1)
     end do
-
-    ! symmetric functions
-    do m = -N,N
-      twist1 = exp(twopi*iu*tw1*real(m,wp))
-      im = m+3*N+2
-      f_l(:,im) = f_l(1:nb,im)*twist1
-      dfr_l(:,im) = dfr_l(1:nb,im)*twist1
-      dft_l(:,im) = dft_l(1:nb,im)*twist1
-    end do
+!$omp end parallel do
 
     !-----------------------------------------------------------!
     ! calculate the normal derivatives                          !
     !-----------------------------------------------------------!
-    do ib = 1,nb
-      dfn_r(ib,:) = dfr_r(ib,:)*normals_r(ib,1)+dft_r(ib,:)*normals_r(ib,2)
-      dfn_l(ib,:) = dfr_l(ib,:)*normals_l(ib,1)+dft_l(ib,:)*normals_l(ib,2)
+    do ib = 1, nb
+      dfn_b(ib, :)    = dfr_b(ib, :)    * normals_r(ib, 1) + dft_b(ib, :)    * normals_r(ib, 2)
+      dfn_b(nb+ib, :) = dfr_b(nb+ib, :) * normals_l(ib, 1) + dft_b(nb+ib, :) * normals_l(ib, 2)
     end do
 
     !--------------------------------------------------!
     ! calculate the tangential derivatives if required !
     !--------------------------------------------------!
     if(tans) then
-      do ib = 1,nb
-        dftan_r(ib,:) = dfr_r(ib,:)*tangents_r(ib,1)+dft_r(ib,:)*tangents_r(ib,2)
-        dftan_l(ib,:) = dfr_l(ib,:)*tangents_l(ib,1)+dft_l(ib,:)*tangents_l(ib,2)
+      do ib = 1, nb
+        dftan_b(ib, :)    = dfr_b(ib, :)    * tangents_r(ib, 1) + dft_b(ib, :)    * tangents_r(ib, 2)
+        dftan_b(nb+ib, :) = dfr_b(nb+ib, :) * tangents_l(ib, 1) + dft_b(nb+ib, :) * tangents_l(ib, 2)
       end do
     end if
 
@@ -1411,51 +1438,55 @@ subroutine setgrid()
     !---------------------------------------------------------!
     ! impose the glueing conditions for the separate Y-pieces !
     !---------------------------------------------------------!
-    do ib = 1,nzbi
-      Amat(irow,:) = f_r(izbi(ib),:)-f_r(izbir(ib),:)
-      Amat(irow,:) = Amat(irow,:)*sqrt(wi(ib))
-      Bmat(irow,:) = f_r(izbi(ib),:)*sqrt(wi(ib))
-      ! below there was a minus, but it is not clear to me why (Alex)
-      Bmat(irow+n1,:) = f_r(izbir(ib),:)*sqrt(wi(ib))
-      sympl(symplcounter) = irow
+    do ib = 1, nzbi
+      sw  = sqrt_wi(ib)
+      ir  = izbi(ib)
+      irr = izbir(ib)
+      il  = nb + ir
+      ilr = nb + irr
+
+      Amatr(irow, :)    = (f_b(ir, :) - f_b(irr, :)) * sw
+      Bmatr(irow, :)    = f_b(ir, :) * sw
+      Bmatr(irow+n1, :) = f_b(irr, :) * sw
+      sympl(symplcounter)     = irow
       sympl(symplcounter + 1) = irow + n1
-      irow = irow+1
-      Amat(irow,:) = dfn_r(izbi(ib),:)+dfn_r(izbir(ib),:)
-      Amat(irow,:) = Amat(irow,:)*sqrt(wi(ib))
-      Bmat(irow,:) = dfn_r(izbi(ib),:)*sqrt(wi(ib))
-      Bmat(irow+n1,:) = dfn_r(izbir(ib),:)*sqrt(wi(ib))
-      dsympl(symplcounter) = irow
+      irow = irow + 1
+
+      Amatr(irow, :)    = (dfn_b(ir, :) + dfn_b(irr, :)) * sw
+      Bmatr(irow, :)    = dfn_b(ir, :) * sw
+      Bmatr(irow+n1, :) = dfn_b(irr, :) * sw
+      dsympl(symplcounter)     = irow
       dsympl(symplcounter + 1) = irow + n1
       symplcounter = symplcounter + 2
-      irow = irow+1
-      if(tans) then ! tangential derivatives
-        Amat(irow,:) = dftan_r(izbi(ib),:)+dftan_r(izbir(ib),:) ! note the + sign
-        Amat(irow,:) = Amat(irow,:)*sqrt(wi(ib))
-        Bmat(irow,:) = dftan_r(izbi(ib),:)*sqrt(wi(ib))
-        Bmat(irow+n1,:) = dftan_r(izbir(ib),:)*sqrt(wi(ib))
-        irow = irow+1
+      irow = irow + 1
+
+      if(tans) then
+        Amatr(irow, :)    = (dftan_b(ir, :) + dftan_b(irr, :)) * sw
+        Bmatr(irow, :)    = dftan_b(ir, :) * sw
+        Bmatr(irow+n1, :) = dftan_b(irr, :) * sw
+        irow = irow + 1
       end if
-      Amat(irow,:) = f_l(izbi(ib),:)-f_l(izbir(ib),:)
-      Amat(irow,:) = Amat(irow,:)*sqrt(wi(ib))
-      Bmat(irow,:) = f_l(izbi(ib),:)*sqrt(wi(ib))
-      Bmat(irow+n1,:) = f_l(izbir(ib),:)*sqrt(wi(ib))
-      sympl(symplcounter) = irow
+
+      Amatr(irow, :)    = (f_b(il, :) - f_b(ilr, :)) * sw
+      Bmatr(irow, :)    = f_b(il, :) * sw
+      Bmatr(irow+n1, :) = f_b(ilr, :) * sw
+      sympl(symplcounter)     = irow
       sympl(symplcounter + 1) = irow + n1
-      irow = irow+1
-      Amat(irow,:) = dfn_l(izbi(ib),:)+dfn_l(izbir(ib),:)
-      Amat(irow,:) = Amat(irow,:)*sqrt(wi(ib))
-      Bmat(irow,:) = dfn_l(izbi(ib),:)*sqrt(wi(ib))
-      Bmat(irow+n1,:) = dfn_l(izbir(ib),:)*sqrt(wi(ib))
-      dsympl(symplcounter) = irow
+      irow = irow + 1
+
+      Amatr(irow, :)    = (dfn_b(il, :) + dfn_b(ilr, :)) * sw
+      Bmatr(irow, :)    = dfn_b(il, :) * sw
+      Bmatr(irow+n1, :) = dfn_b(ilr, :) * sw
+      dsympl(symplcounter)     = irow
       dsympl(symplcounter + 1) = irow + n1
       symplcounter = symplcounter + 2
-      irow = irow+1
-      if(tans) then ! tangential derivatives
-        Amat(irow,:) = dftan_l(izbi(ib),:)+dftan_l(izbir(ib),:) ! note the + sign
-        Amat(irow,:) = Amat(irow,:)*sqrt(wi(ib))
-        Bmat(irow,:) = dftan_l(izbi(ib),:)*sqrt(wi(ib))
-        Bmat(irow+n1,:) = dftan_l(izbir(ib),:)*sqrt(wi(ib))
-        irow = irow+1
+      irow = irow + 1
+
+      if(tans) then
+        Amatr(irow, :)    = (dftan_b(il, :) + dftan_b(ilr, :)) * sw
+        Bmatr(irow, :)    = dftan_b(il, :) * sw
+        Bmatr(irow+n1, :) = dftan_b(ilr, :) * sw
+        irow = irow + 1
       end if
     end do
 
@@ -1464,88 +1495,102 @@ subroutine setgrid()
     !----------------------------!
 
     ! impose continuity of the functions and their normal derivatives
-    do ib = 1,nzb2
-      Amat(irow,:) = f_r(izb2(ib),:)-f_l(izb2(ib),:)
-      Amat(irow,:) = Amat(irow,:)*sqrt(w2(ib))
-      Bmat(irow,:) = f_r(izb2(ib),:)*sqrt(w2(ib))
-      Bmat(irow+n1,:) = f_l(izb2(ib),:)*sqrt(w2(ib))
-      sympl(symplcounter) = irow
+    do ib = 1, nzb2
+      sw = sqrt_w2(ib)
+      ir = izb2(ib)
+      il = nb + ir
+
+      Amatr(irow, :)    = (f_b(ir, :) - f_b(il, :)) * sw
+      Bmatr(irow, :)    = f_b(ir, :) * sw
+      Bmatr(irow+n1, :) = f_b(il, :) * sw
+      sympl(symplcounter)     = irow
       sympl(symplcounter + 1) = irow + n1
-      irow = irow+1
-      Amat(irow,:) = dfn_r(izb2(ib),:)+dfn_l(izb2(ib),:)
-      Amat(irow,:) = Amat(irow,:)*sqrt(w2(ib))
-      Bmat(irow,:) = dfn_r(izb2(ib),:)*sqrt(w2(ib))
-      Bmat(irow+n1,:) = dfn_l(izb2(ib),:)*sqrt(w2(ib))
-      dsympl(symplcounter) = irow
-      dsympl(symplcounter + 1) = irow + n1
-      irow = irow+1
-      symplcounter = symplcounter + 2
-    end do
-    do ib = 1,nzb3
-      Amat(irow,:) = f_r(izb3(ib),:)-f_l(izb3(ib),:)
-      Amat(irow,:) = Amat(irow,:)*sqrt(w3(ib))
-      Bmat(irow,:) = f_r(izb3(ib),:)*sqrt(w3(ib))
-      Bmat(irow+n1,:) = f_l(izb3(ib),:)*sqrt(w3(ib))
-      sympl(symplcounter) = irow
-      sympl(symplcounter + 1) = irow + n1
-      irow = irow+1
-      Amat(irow,:) = dfn_r(izb3(ib),:)+dfn_l(izb3(ib),:)
-      Amat(irow,:) = Amat(irow,:)*sqrt(w3(ib))
-      Bmat(irow,:) = dfn_r(izb3(ib),:)*sqrt(w3(ib))
-      Bmat(irow+n1,:) = dfn_l(izb3(ib),:)*sqrt(w3(ib))
-      dsympl(symplcounter) = irow
+      irow = irow + 1
+
+      Amatr(irow, :)    = (dfn_b(ir, :) + dfn_b(il, :)) * sw
+      Bmatr(irow, :)    = dfn_b(ir, :) * sw
+      Bmatr(irow+n1, :) = dfn_b(il, :) * sw
+      dsympl(symplcounter)     = irow
       dsympl(symplcounter + 1) = irow + n1
       symplcounter = symplcounter + 2
-      irow = irow+1
+      irow = irow + 1
     end do
 
+    do ib = 1, nzb3
+      sw = sqrt_w3(ib)
+      ir = izb3(ib)
+      il = nb + ir
 
+      Amatr(irow, :)    = (f_b(ir, :) - f_b(il, :)) * sw
+      Bmatr(irow, :)    = f_b(ir, :) * sw
+      Bmatr(irow+n1, :) = f_b(il, :) * sw
+      sympl(symplcounter)     = irow
+      sympl(symplcounter + 1) = irow + n1
+      irow = irow + 1
+
+      Amatr(irow, :)    = (dfn_b(ir, :) + dfn_b(il, :)) * sw
+      Bmatr(irow, :)    = dfn_b(ir, :) * sw
+      Bmatr(irow+n1, :) = dfn_b(il, :) * sw
+      dsympl(symplcounter)     = irow
+      dsympl(symplcounter + 1) = irow + n1
+      symplcounter = symplcounter + 2
+      irow = irow + 1
+    end do
 
     ! impose continuity of the tangential derivatives if required
     if(tans) then
-      do ib = 1,nzb2
-        Amat(irow,:) = dftan_r(izb2(ib),:)-dftan_l(izb2(ib),:)
-        Amat(irow,:) = Amat(irow,:)*sqrt(w2(ib))
-        Bmat(irow,:) = dftan_r(izb2(ib),:)*sqrt(w2(ib))
-        Bmat(irow+n1,:) = dftan_l(izb2(ib),:)*sqrt(w2(ib))
-        irow = irow+1
+      do ib = 1, nzb2
+        sw = sqrt_w2(ib)
+        ir = izb2(ib)
+        il = nb + ir
+        Amatr(irow, :)    = (dftan_b(ir, :) - dftan_b(il, :)) * sw
+        Bmatr(irow, :)    = dftan_b(ir, :) * sw
+        Bmatr(irow+n1, :) = dftan_b(il, :) * sw
+        irow = irow + 1
       end do
-      do ib = 1,nzb3
-        Amat(irow,:) = dftan_r(izb3(ib),:)-dftan_l(izb3(ib),:)
-        Amat(irow,:) = Amat(irow,:)*sqrt(w3(ib))
-        Bmat(irow,:) = dftan_r(izb3(ib),:)*sqrt(w3(ib))
-        Bmat(irow+n1,:) = dftan_l(izb3(ib),:)*sqrt(w3(ib))
-        irow = irow+1
+      do ib = 1, nzb3
+        sw = sqrt_w3(ib)
+        ir = izb3(ib)
+        il = nb + ir
+        Amatr(irow, :)    = (dftan_b(ir, :) - dftan_b(il, :)) * sw
+        Bmatr(irow, :)    = dftan_b(ir, :) * sw
+        Bmatr(irow+n1, :) = dftan_b(il, :) * sw
+        irow = irow + 1
       end do
     end if
 
-    ! normalize the basis functions
+    ! normalize the basis functions (real +/-m pairs share the same radial norm)
+    do m = 0, N
+      fr = fp0_buf(:, m)**2
+      call fderiv(-1, nr, rp, fr, gr, cf)
+      nrm0 = sqrt(2.0_wp * ell1 * gr(nr))
 
-    do im = 1,nm
-      fr = abs(fp(1:nr,im))**2
-      call fderiv(-1,nr,rp,fr,gr,cf)
-      if(im <= 2*N+1) then
-        m = im-N-1
+      fr = fp1_buf(:, m)**2
+      call fderiv(-1, nr, rp, fr, gr, cf)
+      nrm1 = sqrt(2.0_wp * ell1 * gr(nr))
+
+      if(m == 0) then
+        nrms(c0) = nrm0
+        Amatr(:, c0) = Amatr(:, c0) / nrm0
+        Bmatr(:, c0) = Bmatr(:, c0) / nrm0
+        nrms(c1) = nrm1
+        Amatr(:, c1) = Amatr(:, c1) / nrm1
+        Bmatr(:, c1) = Bmatr(:, c1) / nrm1
       else
-        m = im-3*N-2
+        nrms(c0+m) = nrm0; nrms(c0-m) = nrm0
+        Amatr(:, c0+m) = Amatr(:, c0+m) / nrm0
+        Amatr(:, c0-m) = Amatr(:, c0-m) / nrm0
+        Bmatr(:, c0+m) = Bmatr(:, c0+m) / nrm0
+        Bmatr(:, c0-m) = Bmatr(:, c0-m) / nrm0
+
+        nrms(c1+m) = nrm1; nrms(c1-m) = nrm1
+        Amatr(:, c1+m) = Amatr(:, c1+m) / nrm1
+        Amatr(:, c1-m) = Amatr(:, c1-m) / nrm1
+        Bmatr(:, c1+m) = Bmatr(:, c1+m) / nrm1
+        Bmatr(:, c1-m) = Bmatr(:, c1-m) / nrm1
       end if
-      nrms(im) = sqrt(2.0_wp*ell1*gr(nr))
-      Amat(:,im) = Amat(:,im)/nrms(im)
-      Bmat(:,im) = Bmat(:,im)/nrms(im)
     end do
 
-    ! now construct the real matrices out of these
-    
-    do ib = 1,n1
-     call toreal(Amat(ib,:),AMatr(ib,:))
-    end do
-    do ib = 1,2*n1
-     call toreal(Bmat(ib,:),BMatr(ib,:))
-    end do
-
-    deallocate(f_r,dfr_r,dft_r,dfn_r,dftan_r)
-    deallocate(f_l,dfr_l,dft_l,dfn_l,dftan_l)
-    deallocate(fp,r,t,f,dfr,dft)
     return
   end subroutine getAB
 
@@ -1708,32 +1753,6 @@ subroutine setgrid()
     end do
     return
   end subroutine mobius
-
- subroutine toreal(x,y)
-
- complex(WP), dimension(:), intent(in) :: x 
- real(WP), dimension(:), intent(out) :: y
-
- integer :: m, j, rj
- 
- do  j=1,n2
-
-  if(j <= 2*N+1) then
-       m = j -1-N
-  else
-       m = j-3*N-2  
-  end if
-  rj = j - 2*m
-  if (m ==0) then
-   y(j) = real((x(j)),wp)
-  end if
-  if (m > 0) then
-   y(j) = real((x(j)+x(rj))/roottwo,WP)
-   y(rj) = real((x(j)-x(rj))/(roottwo*iu),WP)
-  end if
- end do
-
-end subroutine toreal
 
 subroutine tocomplex(x,y)
  real(WP), dimension(:), intent(in) :: x 
