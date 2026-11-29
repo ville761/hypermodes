@@ -1,0 +1,338 @@
+program test_unit
+  ! Automated unit test suite for core hypermodes modules.
+  use params
+  use test_harness
+  implicit none
+
+  call test_util_gauss_legendre()
+  call test_util_sort()
+  call test_fermi_coordinates()
+  call test_basis_analytic_and_wronskian()
+  call test_basis_real_vs_complex()
+  call test_linalg_qr_and_rlinsolve()
+  call test_linalg_subspace_svd()
+  call test_surface_bolza_ground_state()
+
+  call test_summary()
+
+contains
+
+  subroutine test_util_gauss_legendre()
+    use util, only : gauss_legendre
+    integer, parameter :: n_cases(5) = [1, 2, 5, 16, 32]
+    integer :: ic, n, i, k
+    real(WP), dimension(:), allocatable :: x, w
+    real(WP) :: approx, exact
+
+    call begin_test('util: gauss_legendre weights, symmetry, ordering, and exactness')
+    do ic = 1, size(n_cases)
+      n = n_cases(ic)
+      allocate(x(n), w(n))
+      call gauss_legendre(n, x, w)
+
+      call assert_near_real(sum(w), two, 1.0e-13_wp, 'weight sum /= 2')
+      do i = 1, n
+        call assert_near_real(x(i), -x(n + 1 - i), 1.0e-14_wp, 'node symmetry failed')
+        call assert_near_real(w(i), w(n + 1 - i), 1.0e-14_wp, 'weight symmetry failed')
+        if(i < n) then
+          call assert_true(x(i) < x(i + 1), 'nodes not strictly ascending')
+        end if
+      end do
+
+      do k = 0, n - 1
+        approx = sum(w * (x**(2*k)))
+        exact = two / real(2*k + 1, wp)
+        call assert_near_real(approx, exact, 1.0e-13_wp, 'even monomial integral mismatch')
+      end do
+
+      if(n == 16) then
+        approx = sum(w * exp(x))
+        exact = exp(one) - exp(-one)
+        call assert_near_real(approx, exact, 1.0e-14_wp, 'exp(x) integral mismatch')
+      end if
+
+      deallocate(x, w)
+    end do
+    call end_test()
+  end subroutine test_util_gauss_legendre
+
+  subroutine test_util_sort()
+    use util, only : sort
+    integer, parameter :: n = 7
+    real(WP) :: x(n), y(n)
+    integer :: ix(n), i
+
+    call begin_test('util: sort ascending and descending index tables')
+    x = [3.5_wp, -1.2_wp, 7.0_wp, 0.0_wp, 2.1_wp, -4.4_wp, 2.1_wp]
+
+    call sort(x, y, ix)
+    do i = 1, n
+      call assert_near_real(x(ix(i)), y(i), 1.0e-15_wp, 'ascending index table mismatch')
+      if(i < n) call assert_true(y(i) <= y(i + 1), 'ascending sort order violated')
+    end do
+
+    call sort(x, y, ix, dir=-1)
+    do i = 1, n
+      call assert_near_real(x(ix(i)), y(i), 1.0e-15_wp, 'descending index table mismatch')
+      if(i < n) call assert_true(y(i) >= y(i + 1), 'descending sort order violated')
+    end do
+    call end_test()
+  end subroutine test_util_sort
+
+  subroutine test_fermi_coordinates()
+    use fermi, only : fermi2rect, rect2fermi, dist, project, unproject
+    integer, parameter :: n = 5
+    real(WP) :: r_in(n), t_in(n), r_out(n), t_out(n), r_vec(n), t_vec(n)
+    complex(WP) :: z(n), z0, z1, zproj
+    real(WP) :: dval
+    integer :: i
+
+    call begin_test('fermi: coordinate round-trips, hyperbolic distance, and project/unproject')
+    r_in = [-1.8_wp, -0.35_wp, 0.0_wp, 0.42_wp, 2.3_wp]
+    t_in = [-0.9_wp, 1.2_wp, 0.0_wp, -0.4_wp, 1.7_wp]
+
+    do i = 1, n
+      call fermi2rect(r_in(i), t_in(i), z(i))
+      call rect2fermi(z(i), r_out(i), t_out(i))
+      call assert_near_real(r_out(i), r_in(i), 1.0e-13_wp, 'scalar r round-trip failed')
+      call assert_near_real(t_out(i), t_in(i), 1.0e-13_wp, 'scalar t round-trip failed')
+    end do
+
+    call rect2fermi(z, r_vec, t_vec)
+    do i = 1, n
+      call assert_near_real(r_vec(i), r_in(i), 1.0e-13_wp, 'vector r round-trip failed')
+      call assert_near_real(t_vec(i), t_in(i), 1.0e-13_wp, 'vector t round-trip failed')
+    end do
+
+    call assert_near_real( &
+      dist(cmplx(zero, exp(-0.7_wp), wp), cmplx(zero, exp(1.3_wp), wp)), &
+      2.0_wp, 1.0e-13_wp, 'vertical geodesic distance mismatch')
+    call assert_near_real(dist(z(1), z(5)), dist(z(5), z(1)), 1.0e-13_wp, 'distance symmetry failed')
+
+    z0 = cmplx(cos(0.7_wp), sin(0.7_wp), wp)
+    do i = 1, 2
+      dval = merge(0.45_wp, -0.30_wp, i == 1)
+      z1 = unproject(z0, zero, one, dval)
+      call assert_near_real(dist(z1, z0), abs(dval), 1.0e-12_wp, 'unproject distance mismatch')
+      zproj = project(z1, zero, one)
+      call assert_near_complex(zproj, z0, 1.0e-12_wp, 'project(unproject(z0)) mismatch')
+    end do
+    call end_test()
+  end subroutine test_fermi_coordinates
+
+  subroutine test_basis_analytic_and_wronskian()
+    use basis, only : rfun_both_sorted
+    integer, parameter :: nr = 5
+    real(WP) :: rs(nr), p0(nr), dp0(nr), p1(nr), dp1(nr), ell, rtol, atol, wr, wscale
+    integer :: ix(nr), i, k, ierr
+    integer, parameter :: m_cases(4) = [0, 5, 20, 35]
+    real(WP), parameter :: lam_cases(4) = [15.0_wp, 3.83888725884306_wp, 18.6588196272474_wp, 20.0_wp]
+
+    call begin_test('basis: analytic m=0,lam=0 solution, Wronskian invariant, and ierr guard')
+    rs = [0.0_wp, 0.25_wp, 0.7_wp, 1.5_wp, 2.5_wp]
+    ix = [1, 2, 3, 4, 5]
+    ell = 4.896904895356152_wp
+    rtol = 1.0e-13_wp
+    atol = 1.0e-13_wp
+
+    call rfun_both_sorted(0, ell, zero, rs, ix, rtol, atol, p0, dp0, p1, dp1, ierr)
+    call assert_eq_int(ierr, 0, 'unexpected ierr at m=0, lam=0')
+    do i = 1, nr
+      call assert_near_real(p0(i), atan(rs(i)), 1.0e-12_wp, 'atan(r) mismatch')
+      call assert_near_real(dp0(i), one / (one + rs(i)**2), 1.0e-12_wp, '1/(1+r^2) mismatch')
+      call assert_near_real(p1(i), one, 1.0e-12_wp, 'p1 constant mismatch')
+      call assert_near_real(dp1(i), zero, 1.0e-12_wp, 'dp1 zero mismatch')
+    end do
+
+    do k = 1, size(m_cases)
+      call rfun_both_sorted(m_cases(k), ell, lam_cases(k), rs, ix, rtol, atol, p0, dp0, p1, dp1, ierr)
+      call assert_eq_int(ierr, 0, 'unexpected ierr in Wronskian check')
+      do i = 1, nr
+        wr = (one + rs(i)**2) * (p1(i) * dp0(i) - p0(i) * dp1(i))
+        wscale = max(one, (one + rs(i)**2) * (abs(p1(i) * dp0(i)) + abs(p0(i) * dp1(i))))
+        call assert_near_real(wr / wscale, one / wscale, 1.0e-10_wp, 'Wronskian invariant violated')
+      end do
+    end do
+
+    call rfun_both_sorted(0, -one, zero, rs, ix, rtol, atol, p0, dp0, p1, dp1, ierr)
+    call assert_eq_int(ierr, 1, 'expected ierr=1 for negative ell')
+    call rfun_both_sorted(0, ell, zero, rs, ix, -one, atol, p0, dp0, p1, dp1, ierr)
+    call assert_eq_int(ierr, 1, 'expected ierr=1 for negative rtol')
+    call end_test()
+  end subroutine test_basis_analytic_and_wronskian
+
+  subroutine test_basis_real_vs_complex()
+    use basis, only : fz_both, fz_both_real
+    integer, parameter :: N = 6, nz = 5, nm = 2*(2*N+1)
+    real(WP) :: r(nz), t(nz), ell, lam, rtol, atol
+    real(WP) :: fr(nz, nm), dfr_r(nz, nm), dft_r(nz, nm)
+    complex(WP) :: fc(nz, nm), dfr_c(nz, nm), dft_c(nz, nm)
+    complex(WP) :: c_plus, c_minus
+    integer :: i, m, c0, c1, c
+
+    call begin_test('basis: fz_both_real matches real/imag transformation of fz_both')
+    r = [-1.1_wp, -0.2_wp, 0.0_wp, 0.45_wp, 1.8_wp]
+    t = [0.1_wp, -0.7_wp, 0.0_wp, 1.3_wp, 2.4_wp]
+    ell = 4.8969_wp
+    lam = 5.3536_wp
+    rtol = 1.0e-13_wp
+    atol = 1.0e-13_wp
+
+    call fz_both(ell, lam, N, r, t, rtol, atol, fc, dfr_c, dft_c)
+    call fz_both_real(ell, lam, N, r, t, rtol, atol, fr, dfr_r, dft_r)
+
+    c0 = N + 1
+    c1 = 3*N + 2
+    do i = 1, nz
+      call assert_near_real(fr(i, c0), real(fc(i, c0), wp), 1.0e-12_wp, 'm=0 f antisym mismatch')
+      call assert_near_real(dfr_r(i, c0), real(dfr_c(i, c0), wp), 1.0e-12_wp, 'm=0 dfr antisym mismatch')
+      call assert_near_real(dft_r(i, c0), real(dft_c(i, c0), wp), 1.0e-12_wp, 'm=0 dft antisym mismatch')
+      call assert_near_real(fr(i, c1), real(fc(i, c1), wp), 1.0e-12_wp, 'm=0 f sym mismatch')
+      call assert_near_real(dfr_r(i, c1), real(dfr_c(i, c1), wp), 1.0e-12_wp, 'm=0 dfr sym mismatch')
+      call assert_near_real(dft_r(i, c1), real(dft_c(i, c1), wp), 1.0e-12_wp, 'm=0 dft sym mismatch')
+
+      do m = 1, N
+        do c = c0, c1, c1 - c0
+          c_plus  = (fc(i, c + m) + fc(i, c - m)) / roottwo
+          c_minus = (fc(i, c + m) - fc(i, c - m)) / (iu * roottwo)
+          call assert_near_real(fr(i, c + m), real(c_plus, wp), 1.0e-12_wp, 'f real cos mode mismatch')
+          call assert_near_real(fr(i, c - m), real(c_minus, wp), 1.0e-12_wp, 'f real sin mode mismatch')
+
+          c_plus  = (dfr_c(i, c + m) + dfr_c(i, c - m)) / roottwo
+          c_minus = (dfr_c(i, c + m) - dfr_c(i, c - m)) / (iu * roottwo)
+          call assert_near_real(dfr_r(i, c + m), real(c_plus, wp), 1.0e-12_wp, 'dfr real cos mode mismatch')
+          call assert_near_real(dfr_r(i, c - m), real(c_minus, wp), 1.0e-12_wp, 'dfr real sin mode mismatch')
+
+          c_plus  = (dft_c(i, c + m) + dft_c(i, c - m)) / roottwo
+          c_minus = (dft_c(i, c + m) - dft_c(i, c - m)) / (iu * roottwo)
+          call assert_near_real(dft_r(i, c + m), real(c_plus, wp), &
+            1.0e-12_wp * max(one, abs(real(c_plus, wp))), 'dft real cos mode mismatch')
+          call assert_near_real(dft_r(i, c - m), real(c_minus, wp), &
+            1.0e-12_wp * max(one, abs(real(c_minus, wp))), 'dft real sin mode mismatch')
+        end do
+      end do
+    end do
+    call end_test()
+  end subroutine test_basis_real_vs_complex
+
+  subroutine test_linalg_qr_and_rlinsolve()
+    use linalg, only : qr0, qr_r, rlinsolve
+    integer, parameter :: m = 10, n = 5
+    real(WP) :: A(m, n), Q(m, n), R(n, n), R2(n, n), eye(n, n)
+    real(WP) :: wr(n), vr(n)
+    complex(WP) :: Rc(n, n), wc(n), vc(n)
+    integer :: i, j
+
+    call begin_test('linalg: qr0, qr_r, and real/complex rlinsolve')
+    do j = 1, n
+      do i = 1, m
+        A(i, j) = sin(real(i * j, wp)) + 0.1_wp * real(i, wp)
+        if(i == j) A(i, j) = A(i, j) + two
+      end do
+    end do
+
+    call qr0(A, Q, R)
+    eye = zero
+    do i = 1, n
+      eye(i, i) = one
+    end do
+    call assert_near_real(maxval(abs(matmul(transpose(Q), Q) - eye)), zero, 1.0e-13_wp, 'Q not orthonormal')
+    call assert_near_real(maxval(abs(matmul(Q, R) - A)), zero, 1.0e-13_wp, 'QR reconstruction failed')
+
+    call qr_r(A, R2)
+    call assert_near_real( &
+      maxval(abs(matmul(transpose(R2), R2) - matmul(transpose(A), A))), &
+      zero, 1.0e-12_wp, 'qr_r Gram matrix mismatch')
+    do j = 1, n
+      do i = j + 1, n
+        call assert_near_real(R2(i, j), zero, 1.0e-15_wp, 'qr_r not upper triangular')
+      end do
+    end do
+
+    do j = 1, n
+      vr(j) = real(j, wp) - 0.5_wp
+    end do
+    call rlinsolve(R, vr, wr)
+    call assert_near_real(maxval(abs(matmul(R, wr) - vr)), zero, 1.0e-13_wp, 'real rlinsolve residual too large')
+
+    Rc = zero
+    do i = 1, n
+      do j = i, n
+        Rc(i, j) = cmplx(R(i, j), 0.25_wp * real(j - i + 1, wp), wp)
+      end do
+      vc(i) = cmplx(real(i, wp), -0.5_wp * real(i, wp), wp)
+    end do
+    call rlinsolve(Rc, vc, wc)
+    call assert_near_real(maxval(abs(matmul(Rc, wc) - vc)), zero, 1.0e-13_wp, 'complex rlinsolve residual too large')
+    call end_test()
+  end subroutine test_linalg_qr_and_rlinsolve
+
+  subroutine check_subspace_svd_case(m1, m2, n, ns, label)
+    use linalg, only : qr0, rsvddcmp, subspace_svd, norm
+    integer, intent(in) :: m1, m2, n, ns
+    character(len=*), intent(in) :: label
+    real(WP), dimension(:,:), allocatable :: A, B, AB, Q_ref, R_ref, v_ref, v, Rmat
+    real(WP), dimension(:), allocatable :: s_ref, s
+    integer :: i, j, nb
+
+    allocate(A(m1, n), B(m2, n), AB(m1 + m2, n), Q_ref(m1 + m2, n), R_ref(n, n))
+    do j = 1, n
+      do i = 1, m1
+        A(i, j) = cos(0.7_wp * real(i + 2*j, wp)) + 0.1_wp * real(i, wp)
+        if(i == j) A(i, j) = A(i, j) + 1.5_wp
+      end do
+      do i = 1, m2
+        B(i, j) = sin(0.5_wp * real(2*i + j, wp)) + 0.05_wp * real(i, wp)
+        if(i == j) B(i, j) = B(i, j) + 2.0_wp
+      end do
+    end do
+
+    AB(1:m1, :) = A
+    AB(m1+1:m1+m2, :) = B
+    call qr0(AB, Q_ref, R_ref)
+
+    nb = min(m1, n)
+    allocate(s_ref(nb), v_ref(n, nb), s(ns), v(n, ns), Rmat(n, n))
+    call rsvddcmp(Q_ref(1:m1, :), s_ref, v_ref)
+    call subspace_svd(A, B, s, ns, v, Rmat)
+
+    do j = 1, ns
+      call assert_near_real(s(j), s_ref(j), 1.0e-12_wp, trim(label) // ': singular value mismatch')
+      call assert_near_real(norm(matmul(Q_ref(1:m1, :), v(:, j))), s(j), 1.0e-12_wp, &
+        trim(label) // ': right singular vector residual mismatch')
+    end do
+    call assert_near_real( &
+      maxval(abs(matmul(transpose(Rmat), Rmat) - (matmul(transpose(A), A) + matmul(transpose(B), B)))), &
+      zero, 1.0e-11_wp, trim(label) // ': Rmat Gram matrix mismatch')
+
+    deallocate(A, B, AB, Q_ref, R_ref, s_ref, v_ref, s, v, Rmat)
+  end subroutine check_subspace_svd_case
+
+  subroutine test_linalg_subspace_svd()
+    call begin_test('linalg: subspace_svd fast path and m1 < n fallback path')
+    call check_subspace_svd_case(10, 12, 5, 5, 'fast-path')
+    call check_subspace_svd_case(4, 10, 6, 4, 'fallback-path')
+    call end_test()
+  end subroutine test_linalg_subspace_svd
+
+  subroutine test_surface_bolza_ground_state()
+    use surface, only : init, getrelsingval
+    real(WP), parameter :: ell1 = 4.8969048953561515800106198272717_wp
+    real(WP), parameter :: ell2 = 3.0571418389619963225449123695873_wp
+    real(WP) :: sigs(5)
+
+    call begin_test('surface: Bolza ground state multiplicity and non-eigenvalue gap')
+    call init(ell1, ell2, ell2, 0.5_wp, one, one, 35, 20, 10, -0.8_wp, 1.0e-12_wp, 1.0e-12_wp, .true.)
+
+    call getrelsingval(3.83888725884306_wp, sigs)
+    call assert_true(sigs(1) < 1.0e-8_wp, 'sigs(1) not small at lambda_1')
+    call assert_true(sigs(2) < 1.0e-8_wp, 'sigs(2) not small at lambda_1')
+    call assert_true(sigs(3) < 1.0e-8_wp, 'sigs(3) not small at lambda_1')
+    call assert_true(sigs(4) > 0.1_wp, 'sigs(4) unexpectedly small at multiplicity-3 eigenvalue')
+
+    call getrelsingval(3.5_wp, sigs)
+    call assert_true(sigs(1) > 0.05_wp, 'non-eigenvalue lambda=3.5 yielded small singular value')
+    call end_test()
+  end subroutine test_surface_bolza_ground_state
+
+end program test_unit

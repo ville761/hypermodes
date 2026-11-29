@@ -1,6 +1,9 @@
 .hg_archival.txt
 emodes
 hypermodes
+test_unit
 *.o
 *.mod
 *.a
+__pycache__/
+*.pyc

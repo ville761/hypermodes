@@ -22,6 +22,19 @@ For usage see below.
 
 The program can also be compiled to use quad precision arithmetics but is much slower in this case. This currently only works with `ifort`.
 
+## Testing
+
+To build and run the full automated test suite (Fortran unit tests and Python CLI/error-handling integration tests):
+
+```sh
+make test
+```
+
+You can also run either layer independently:
+
+- `make test-unit` — compiles and runs the Fortran module unit test executable `test_unit` ([tests/test_unit.f90](tests/test_unit.f90)) inside an isolated temporary directory.
+- `make test-cli` — builds `hypermodes` and runs `python3 -m unittest` on [tests/test_cli.py](tests/test_cli.py), covering `task = 1..5`, twisted surfaces, error handling, and `stderr` warnings.
+
 ## Description
 
 This is a crude documentation of the FORTRAN 90 program `hypermodes` designed to compute eigenvalues of GENUS 2 hyperbolic surfaces with high accuracy. The program was designed for low eigenvalues (up to roughly 2000) and for surfaces that are not close to the boundary of Teichmueller space. Usage away from this regime is possible but may require careful adjustment of parameters. Eigenvalues up to 10000 may still be computed but at some point the solver for the differential equation becomes unreliable. Future versions are almost certain to correct this as this is just an issue of computing certain hypergeometric functions more effectively.

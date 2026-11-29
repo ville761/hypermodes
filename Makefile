@@ -13,14 +13,24 @@ endif
 OBJS	=  params.o util.o basis.o surface.o main.o fermi.o $(LINALG_OBJ) tasks.o
 # quad precision version
 #OBJS	=  params.o util.o basis.o surface.o main.o fermi.o linalg_nolapack.o tasks.o
-OBJT	=  params.o util.o fermi.o $(LINALG_OBJ) test.o
-TEST_TARGET	= test$(EXEEXT)
+TEST_TARGET	= test_unit$(EXEEXT)
+TEST_OBJS	= params.o util.o basis.o surface.o fermi.o $(LINALG_OBJ) tests/test_harness.o tests/test_unit.o
+
+.PHONY: all test test-unit test-cli clean
 
 all:	$(OBJS)
 	$(FC) $(LDFLAGS) -o $(TARGET) $(OBJS) $(LIBS)
 
-test:   $(OBJT)
-	$(FC) $(LDFLAGS) -o $(TEST_TARGET) $(OBJT) $(LIBS)
+$(TEST_TARGET): $(TEST_OBJS)
+	$(FC) $(LDFLAGS) -o $(TEST_TARGET) $(TEST_OBJS) $(LIBS)
+
+test-unit: $(TEST_TARGET)
+	@tmpdir=$$(mktemp -d) && (cd "$$tmpdir" && "$(CURDIR)/$(TEST_TARGET)") ; rc=$$?; rm -rf "$$tmpdir"; exit $$rc
+
+test-cli: $(TARGET)
+	python3 -B -m unittest discover -s tests -p "test_*.py" -v
+
+test: test-unit test-cli
 
 %.o:	%.f90
 	$(FC) -c $(OPT) $(MODS) $< -o $@
@@ -28,8 +38,12 @@ test:   $(OBJT)
 %.o:	%.F90
 	$(FC) -c $(OPT) $(MODS) $< -o $@
 
+tests/%.o: tests/%.f90
+	$(FC) -c $(OPT) $(MODS) $< -o $@
+
 clean:
-	-$(RM) *.o *.mod
+	-$(RM) *.o *.mod tests/*.o $(TEST_TARGET)
+	-$(RM) -r tests/__pycache__
 
 basis.o: params.o util.o
 fermi.o: params.o $(LINALG_OBJ)
@@ -41,5 +55,5 @@ linalg.o: params.o
 linalg_nolapack.o: params.o
 util.o: $(LINALG_OBJ) params.o
 #util.o: linalg_nolapack.o params.o
-test_lin.o: linalg_nolapack.o params.o
-powell.o: params.o
+tests/test_harness.o: params.o
+tests/test_unit.o: params.o util.o fermi.o basis.o surface.o $(LINALG_OBJ) tests/test_harness.o
