@@ -6,6 +6,7 @@ program test_unit
 
   call test_util_gauss_legendre()
   call test_util_sort()
+  call test_util_brent_min_step()
   call test_fermi_coordinates()
   call test_basis_analytic_and_wronskian()
   call test_basis_real_vs_complex()
@@ -78,6 +79,69 @@ contains
     end do
     call end_test()
   end subroutine test_util_sort
+
+  subroutine run_brent_test_case(a0, x0, b0, x_star, floor_val, cubic_coeff, max_evals, tol_x, label)
+    use util, only : brent_min_step
+    real(WP), intent(in) :: a0, x0, b0, x_star, floor_val, cubic_coeff, tol_x
+    integer, intent(in) :: max_evals
+    character(len=*), intent(in) :: label
+    real(WP) :: a, b, x, fx, w, fw, v, fv, d_step, e_step, tol1, u, fu, f_a0, f_b0
+    logical :: converged
+    integer :: it, evals
+
+    a = a0
+    b = b0
+    x = x0
+    fx = (x - x_star)**2 + floor_val + cubic_coeff * (x - x_star)**3
+    f_a0 = (a0 - x_star)**2 + floor_val + cubic_coeff * (a0 - x_star)**3
+    f_b0 = (b0 - x_star)**2 + floor_val + cubic_coeff * (b0 - x_star)**3
+    if(f_a0 <= f_b0) then
+      w = a0; fw = f_a0; v = b0; fv = f_b0
+    else
+      w = b0; fw = f_b0; v = a0; fv = f_a0
+    end if
+    e_step = two * (b - a)
+    d_step = b - a
+    evals = 0
+
+    do it = 1, max_evals
+      tol1 = 4.0_wp * eps * max(one, abs(x))
+      call brent_min_step(a, b, x, fx, w, fw, v, fv, d_step, e_step, tol1, u, converged)
+      if(converged) exit
+      evals = evals + 1
+      fu = (u - x_star)**2 + floor_val + cubic_coeff * (u - x_star)**3
+      if(fu <= fx) then
+        if(u < x) then
+          b = x
+        else
+          a = x
+        end if
+        v = w; fv = fw; w = x; fw = fx; x = u; fx = fu
+      else
+        if(u < x) then
+          a = u
+        else
+          b = u
+        end if
+        if(fu <= fw .or. w == x) then
+          v = w; fv = fw; w = u; fw = fu
+        else if(fu <= fv .or. v == x .or. v == w) then
+          v = u; fv = fu
+        end if
+      end if
+      if(abs(x - x_star) <= tol_x) exit
+    end do
+
+    call assert_near_real(x, x_star, tol_x, trim(label) // ': minimum mismatch')
+    call assert_true(evals <= max_evals, trim(label) // ': exceeded max evals')
+  end subroutine run_brent_test_case
+
+  subroutine test_util_brent_min_step()
+    call begin_test('util: brent_min_step quadratic and floored skewed convergence')
+    call run_brent_test_case(3.81_wp, 3.83_wp, 3.87_wp, 3.83888725884306_wp, zero, zero, 4, 1.0e-13_wp, 'quadratic')
+    call run_brent_test_case(5.32_wp, 5.36_wp, 5.39_wp, 5.35360134118940_wp, 1.0e-20_wp, 0.05_wp, 7, 1.0e-11_wp, 'skewed')
+    call end_test()
+  end subroutine test_util_brent_min_step
 
   subroutine test_fermi_coordinates()
     use fermi, only : fermi2rect, rect2fermi, dist, project, unproject

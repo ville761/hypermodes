@@ -543,6 +543,67 @@ subroutine gauss_legendre(n, x, w)
   return
 end subroutine gauss_legendre
 
+subroutine brent_min_step(a, b, x, fx, w, fw, v, fv, d_step, e_step, tol1, u, converged)
+  ! Perform one safeguarded Brent (1973) parabolic/golden-section minimization step
+  ! within [a, b] given best point (x, fx) and prior points (w, fw), (v, fv).
+  real(WP), intent(in) :: a, b, x, fx, w, fw, v, fv, tol1
+  real(WP), intent(inout) :: d_step, e_step
+  real(WP), intent(out) :: u
+  logical, intent(out) :: converged
+  real(WP), parameter :: cgold = 0.5_wp * (3.0_wp - sqrt(5.0_wp))
+  real(WP) :: xm, tol2, r, q, p, etemp
+
+  xm = half * (a + b)
+  tol2 = two * tol1
+  if(abs(x - xm) <= tol2 - half * (b - a) .or. (b - a) <= tol2) then
+    u = x
+    converged = .true.
+    return
+  end if
+  converged = .false.
+
+  if(abs(e_step) > tol1) then
+    r = (x - w) * (fx - fv)
+    q = (x - v) * (fx - fw)
+    p = (x - v) * q - (x - w) * r
+    q = two * (q - r)
+    if(q > zero) p = -p
+    q = abs(q)
+    etemp = e_step
+    e_step = d_step
+    if(abs(p) >= abs(half * q * etemp) .or. p <= q * (a - x) .or. p >= q * (b - x)) then
+      if(x >= xm) then
+        e_step = a - x
+      else
+        e_step = b - x
+      end if
+      d_step = cgold * e_step
+    else
+      d_step = p / q
+      u = x + d_step
+      if((u - a) < tol2 .or. (b - u) < tol2) d_step = sign(tol1, xm - x)
+    end if
+  else
+    if(x >= xm) then
+      e_step = a - x
+    else
+      e_step = b - x
+    end if
+    d_step = cgold * e_step
+  end if
+
+  if(abs(d_step) >= tol1) then
+    u = x + d_step
+  else
+    u = x + sign(tol1, d_step)
+  end if
+  if(u <= a .or. u >= b) then
+    u = x
+    converged = .true.
+  end if
+  return
+end subroutine brent_min_step
+
 end module util
 
 

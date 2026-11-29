@@ -19,6 +19,7 @@ module tasks
 use params
 implicit none
 public
+private :: refine_minimum
 
 integer, dimension(20), private :: isav
 real(WP), dimension(20), private :: rsav
@@ -48,12 +49,13 @@ subroutine task1(ell1,ell2,ell3,t1,t2,t3,N,lam0,lam1,dlam1,dlam2,nb1,ouf,rc, &
   character(len=*), intent(in) :: ouf,ouf2
   logical, intent(in) :: bisec,tans
 
-  real(WP) :: x1,x2,x3,y1,y2,y3,dlam,lam,x4,x5,y4,y5
+  real(WP) :: x1,x2,x3,y1,y2,y3,dlam,lam
   real(WP), dimension(nsmax) :: sigs
   real(WP), dimension(:,:), allocatable :: s0
   character(len=100) :: fm1,fm2
   character(len=200) :: iomsg_buf
-  integer :: i,j,it,ns,nlam,iovar
+  integer :: i,j,ns,nlam,iovar
+  logical :: have_sigs
 
   !write(*,*) 'precision = ',prec
   !write(*,*) 'epsilon   = ',eps
@@ -152,43 +154,9 @@ subroutine task1(ell1,ell2,ell3,t1,t2,t3,N,lam0,lam1,dlam1,dlam2,nb1,ouf,rc, &
         y1 = s0(i-1,2)
         y2 = s0(i,2)
         y3 = s0(i+1,2)
-        ! estimate the eigenvalue by a form of regula falsi method
-        do it = 1,nbi
-          ! check the case when the zero in between x1 and x2
-          x4 = (y2*x1+y1*x2)/(y1+y2)
-          call getrelsingval(x4,sigs(1:ns))
-          call free_memory
-          write(*,fm1) x4,sigs(1)
-          y4 = sigs(1)
-          ! check the case when the zero in between x2 and x3
-          x5 = (y3*x2+y2*x3)/(y2+y3)
-          call getrelsingval(x5,sigs(1:ns))
-          call free_memory
-          !write(*,fm1) x5,sigs(1)
-          y5 = sigs(1)
-          if(y4 < y5) then ! it is between x1 and x2
-            x3 = x2
-            x2 = x4
-            y3 = y2
-            y2 = y4
-            lam = x4
-          else             ! it is between x2 and x3
-            x1 = x2
-            x2 = x5
-            y1 = y2
-            y2 = y5
-            lam = x5
-          end if
-          if((x3-x1)/x2 <= eps) then
-            ! end the search
-            write(*,'(2A,I3,A)') 'Algorithm reached the highest possible ', &
-              'precision after ',it,' iterations.'
-            exit
-          end if
-        end do
+        have_sigs = .false.
+        call refine_minimum(x1, x2, x3, y1, y2, y3, nbi, ns, lam, sigs(1:ns), have_sigs, .true., fm1)
         j = j+1
-        call getrelsingval(lam,sigs(1:ns))
-        call free_memory
         write(*,'(A,I3,A1)',advance='no') 'Estimated eigenvalue n:o',j,':'
         write(*,fm1) lam,sigs(1)
         write(99,fm2) lam,sigs(1:ns)
@@ -304,12 +272,13 @@ subroutine task3(ell1,ell2,ell3,t1,t2,t3,dlam,N,nb1,rc, &
 
   real(WP), dimension(:), allocatable :: lams
   integer :: ilam,i0,nlam,iovar
-  real(WP) :: x1,x2,x3,x4,x5,y1,y2,y3,y4,y5,lam
+  real(WP) :: x1,x2,x3,y1,y2,y3,lam
   real(WP), dimension(nsig) :: sigs
   real(WP), dimension(:,:), allocatable :: s0
   character(len=100) :: fm1,fm2,my_ouf3,my_ouf2
   character(len=200) :: iomsg_buf
-  integer :: i,j,it
+  integer :: i
+  logical :: have_sigs
   integer :: my_nlam,nlam1,nlam2,ilam2
   integer :: ierr,my_id,nthreads
   character(len=3) :: cid
@@ -408,39 +377,9 @@ subroutine task3(ell1,ell2,ell3,t1,t2,t3,dlam,N,nb1,rc, &
       y1 = s0(3*i-2,2)
       y2 = s0(3*i-1,2)
       y3 = s0(3*i,2)
-      ! estimate the eigenvalue by a form of regula falsi method
-      do it = 1,nbi
-        ! check the case when the zero in between x1 and x2
-        x4 = (y2*x1+y1*x2)/(y1+y2)
-        call getrelsingval(x4,sigs(1:nsig))
-        write(*,fm1) x4,sigs(1)
-        y4 = sigs(1)
-        ! check the case when the zero in between x2 and x3
-        x5 = (y3*x2+y2*x3)/(y2+y3)
-        call getrelsingval(x5,sigs(1:nsig))
-        !write(*,fm1) x5,sigs(1)
-        y5 = sigs(1)
-        if(y4 < y5) then ! it is between x1 and x2
-          x3 = x2
-          x2 = x4
-          y3 = y2
-          y2 = y4
-          lam = x4
-        else             ! it is between x2 and x3
-          x1 = x2
-          x2 = x5
-          y1 = y2
-          y2 = y5
-          lam = x5
-        end if
-        if((x3-x1)/x2 <= eps) then
-          ! end the search
-          write(*,'(2A,I3,A)') 'Algorithm reached the highest possible ', &
-            'precision after ',it,' iterations.'
-          exit
-        end if
-      end do
-      call getrelsingval(lam,sigs(1:nsig))
+      sigs(1:nsig) = s0(3*i-1,2:nsig+1)
+      have_sigs = .true.
+      call refine_minimum(x1, x2, x3, y1, y2, y3, nbi, nsig, lam, sigs(1:nsig), have_sigs, .true., fm1)
       write(*,'(A,I3,A1)',advance='no') 'Estimated eigenvalue n:o',i,':'
       write(*,fm1) lam,sigs(1)
       write(99,fm2) lam,sigs(1:nsig)
@@ -655,6 +594,90 @@ subroutine task5(infile,dataoutfile,ell1,ell2,ell3,t1,t2,t3,N,nb1,rc,nsig,nr, &
 end subroutine task5
 
 
+subroutine refine_minimum(x1, x2, x3, y1, y2, y3, nbi, ns, lam_best, sigs_best, have_sigs, verbose, fm1)
+  ! Refine a bracketed local minimum x1 < x2 < x3 (y2 < y1, y3) by safeguarded
+  ! parabolic interpolation (Brent's method) on f(lam) = sigma_1(lam)^2.
+  use params
+  use util, only : brent_min_step, free_memory
+  use surface, only : getrelsingval
+  real(WP), intent(in) :: x1, x2, x3, y1, y2, y3
+  integer, intent(in) :: nbi, ns
+  real(WP), intent(out) :: lam_best
+  real(WP), dimension(ns), intent(inout) :: sigs_best
+  logical, intent(inout) :: have_sigs
+  logical, intent(in) :: verbose
+  character(len=*), intent(in) :: fm1
 
+  real(WP) :: a, b, x, fx, w, fw, v, fv, d_step, e_step, tol1, u, fu, f1, f3
+  real(WP) :: cur_sigs(ns)
+  logical :: converged
+  integer :: it
+
+  a = x1
+  b = x3
+  x = x2
+  fx = y2 * y2
+  f1 = y1 * y1
+  f3 = y3 * y3
+  if(f1 <= f3) then
+    w = x1; fw = f1
+    v = x3; fv = f3
+  else
+    w = x3; fw = f3
+    v = x1; fv = f1
+  end if
+  e_step = two * (b - a)
+  d_step = b - a
+
+  do it = 1, nbi
+    tol1 = 4.0_wp * eps * max(one, abs(x))
+    call brent_min_step(a, b, x, fx, w, fw, v, fv, d_step, e_step, tol1, u, converged)
+    if(converged) then
+      if(verbose) then
+        write(*,'(2A,I3,A)') 'Algorithm reached the highest possible ', &
+          'precision after ', it, ' iterations.'
+      end if
+      exit
+    end if
+
+    call getrelsingval(u, cur_sigs)
+    call free_memory
+    fu = cur_sigs(1) * cur_sigs(1)
+    if(verbose) write(*, fm1) u, cur_sigs(1)
+
+    if(fu <= fx) then
+      if(u < x) then
+        b = x
+      else
+        a = x
+      end if
+      v = w; fv = fw
+      w = x; fw = fx
+      x = u; fx = fu
+      sigs_best = cur_sigs
+      have_sigs = .true.
+    else
+      if(u < x) then
+        a = u
+      else
+        b = u
+      end if
+      if(fu <= fw .or. w == x) then
+        v = w; fv = fw
+        w = u; fw = fu
+      else if(fu <= fv .or. v == x .or. v == w) then
+        v = u; fv = fu
+      end if
+    end if
+  end do
+
+  if(.not. have_sigs) then
+    call getrelsingval(x, sigs_best)
+    call free_memory
+    have_sigs = .true.
+  end if
+  lam_best = x
+  return
+end subroutine refine_minimum
 
 end module tasks
