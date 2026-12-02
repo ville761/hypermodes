@@ -15,6 +15,8 @@
 
 module params
   integer, parameter :: WP = kind(1.0D0)
+  ! 32-bit integer kind for standard LP64 LAPACK/BLAS; change to selected_int_kind(18) for ILP64 MKL
+  integer, parameter :: LAPACK_INT = selected_int_kind(9)
   real(WP), parameter :: pi = 3.1415926535897932384626433832795028841968_wp
   real(WP), parameter :: twopi = 6.2831853071795864769252867665590057683936_wp
   real(WP), parameter :: roottwo = 1.4142135623730950488016887242096980786_wp

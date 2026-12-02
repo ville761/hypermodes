@@ -101,7 +101,7 @@ module surface
 
   ! the minimal distance between non-adjacient sides of the boundary
   ! of the fundamental domain
-  real :: LL
+  real(WP) :: LL
 
   ! Fermi coordinates for the internal points
   real(WP), dimension(:), allocatable :: ri,ti
@@ -293,7 +293,7 @@ module surface
     real(WP) :: centres(5), radii(5),s,t3,ds,sides(6),ss,s1,s2
     real(WP) :: centres2(12), radii2(12), sides2(12)
     complex(WP), dimension(12,2) :: corners2
-    integer :: ib,i,nb0,ii,itwist2,itwist3,j0,j,j1,j2
+    integer :: ib,i,nb0,ii,itwist2,itwist3,j0,j,j1,j2,n2_half,n2_seg,n3_seg,ni_seg
     real(WP) :: v(2),x0,x1,y0,y1,r,t,t0,t1,t2,dr,y2,r0,rmin,r1,x2,r2,rmin2,dt
     real(WP) :: r1c,r2c,t1c,t2c
     complex(WP) :: z,z1c,z2c,z1,z2,z3,z4,cor1,cor2
@@ -360,13 +360,14 @@ module surface
     short = minval(sides(2:4))
 
     ! Get the number of boundary points to be generated for both left-
-    ! and right-hand side.  These are chosen such that an even number of
-    ! points are generated on each boundary segment.
+    ! and right-hand side.  Each smooth segment (and each half of segment 2)
+    ! gets an odd number of points (>= 3) as required by composite Simpson's rule.
 
-    nb = 0
-    nb = nb+2*nint(real(nb1,wp)*sides(2)/short)-2
-    nb = nb+4*nint(real(nb1,wp)*sides(4)/short/2.0_wp)-4
-    nb = nb+2*2*nint(real(nb1,wp)*sides(3)/short/2.0_wp)
+    n2_half = 2*max(1,nint(real(nb1,wp)*sides(4)/short/2.0_wp))+1
+    n2_seg = 2*n2_half
+    n3_seg = 2*max(1,nint(real(nb1,wp)*sides(2)/short))+1
+    ni_seg = 2*max(1,nint(real(nb1,wp)*sides(3)/short/2.0_wp))+1
+    nb = n2_seg + n3_seg + 2*ni_seg
 
     ! Create the arrays for the boundary points and normal vectors and
     ! the corresponding index arrays. There are two sets of points, one
@@ -404,31 +405,27 @@ module surface
     ! For the second segment, there are two separate halfs, so the
     ! numerical integral over this segment is also evaluated in two
     ! parts. 
-    nb0 = 4*nint(real(nb1,wp)*sides(4)/short/2.0_wp)-4 ! this is divisible by 4
+    nb0 = n2_seg
     t0 = angle(corners(5)-centres(4))
-    s = 0.0_wp ! this parameter determines zb_r
-    ss = modulo(tw2*ell2,ell2) ! this parameter determines zb_l
-    ds = ell2/real(nb0-1,wp)
+    ds = sides(4)/real(n2_half-1,wp)
     h2 = ds ! saving the distance between adjacent points
     nzb2 = 0
     do ib = 1,nb0
-      if(s > sides(4)) then
-        s1 = ell2-s
+      if(ib > n2_half) then
+        s = sides(4) + real(ib-n2_half-1,wp)*ds
+        s1 = max(zero,min(sides(4),ell2-s))
         lr1 = .true.
       else
-        s1 = s
+        s = real(ib-1,wp)*ds
+        s1 = max(zero,min(sides(4),s))
         lr1 = .false.
       end if
-      s2 = ss
-      lr2 = .false.
-      if(ss > sides(4)) then
-      !if(ss-sides(4)>ds/2.0_wp) then
-        s2 = ell2-ss
+      ss = modulo(tw2*ell2+s,ell2) ! this parameter determines zb_l
+      if(ss > sides(4) .or. (ib > n2_half .and. abs(ss-sides(4)) <= 10.0_wp*eps*ell2)) then
+        s2 = max(zero,min(sides(4),ell2-ss))
         lr2 = .true.
-      end if
-      !else if(ss > ell2) then
-      if(ss-ell2>ds/2.0_wp) then
-        s2 = ss-ell2
+      else
+        s2 = max(zero,min(sides(4),ss))
         lr2 = .false.
       end if
       t1 = 2.0_wp*atan(exp(s1)*tan(t0/2.0_wp))
@@ -452,8 +449,6 @@ module surface
       if(lr2) then
         call reflect_p(centres(4),radii(4),zb_l(ib),normals_l(ib,:),tangents_l(ib,:))
       end if
-      s = s+ds
-      ss = modulo(ss+ds,ell2)
       nzb2 = nzb2+1
       izb2(nzb2) = ib
     end do
@@ -464,32 +459,27 @@ module surface
     ! this segment is the 2nd side of the hexagon, and the other half is its
     ! reflection. A second set of points with twisting is also generated.
     ! Here, one should note that ell2 = 2*sides(4) and ell3 = 2*sides(2).
-    nb0 = 2*nint(real(nb1,wp)*sides(2)/short)-2 ! this is an even number
+    nb0 = n3_seg ! this is an odd number >= 3
     !print *,'nb3 = ',nb0
     t0 = angle(corners(3)-centres(2))
     ds = ell3/real(nb0-1,wp)
     h3 = ds ! saving the distance between adjacent points
-    s = 0.0_wp ! this parameter determines zb_r
-    ss = modulo(tw3*ell3,ell3) ! this parameter determines zb_l
     nzb3 = 0
     do ib = i+1,i+nb0
+      s = real(ib-i-1,wp)*ds
+      ss = modulo(tw3*ell3+s,ell3) ! this parameter determines zb_l
       if(s > sides(2)) then
-        s1 = ell3-s
+        s1 = max(zero,min(sides(2),ell3-s))
         lr1 = .true.
       else
-        s1 = s
+        s1 = max(zero,min(sides(2),s))
         lr1 = .false.
       end if
-      s2 = ss
-      lr2 = .false.
       if(ss > sides(2)) then
-      !if(ss-sides(2) > ds/2.0_wp) then
-        s2 = ell3-ss
+        s2 = max(zero,min(sides(2),ell3-ss))
         lr2 = .true.
-      end if
-      !else if(ss > ell3) then
-      if(ss-ell3>ds/2.0_wp) then
-        s2 = ss-ell3
+      else
+        s2 = max(zero,min(sides(2),ss))
         lr2 = .false.
       end if
       t1 = 2.0_wp*atan(exp(s1)*tan(t0/2.0_wp))
@@ -511,8 +501,6 @@ module surface
       if(lr2) then
         call reflect_p(centres(2),radii(2),zb_l(ib),normals_l(ib,:),tangents_l(ib,:))
       end if
-      s = s+ds
-      ss = modulo(ss+ds,ell3)
       nzb3 = nzb3+1
       izb3(nzb3) = ib
     end do
@@ -521,13 +509,13 @@ module surface
 
     ! Generate points on the 3rd side of the hexagon.  This side will be
     ! identified with its reflection, to make a Y-piece.
-    nb0 = 2*nint(real(nb1,wp)*sides(3)/short/2.0_wp) 
+    nb0 = ni_seg
     t1 = angle(corners(4)-centres(3))
-    s = 0.0_wp
     ds = sides(3)/real(nb0-1,wp)
     hi = ds ! saving the distance between adjacent points
     nzbi = 0
     do ib = i+1,i+nb0
+      s = real(ib-i-1,wp)*ds
       t2 = 2.0_wp*atan(exp(s)*tan(t1/2.0_wp))
       if(t2 < 0.0_wp) t2 = t2+pi
       ! points and vectors on the right-hand side
@@ -540,7 +528,6 @@ module surface
       zb_l(ib) = zb_r(ib)
       normals_l(ib,:) = normals_r(ib,:)
       tangents_l(ib,:) = tangents_r(ib,:)
-      s = s+ds
       nzbi = nzbi+1
       izbi(nzbi) = ib
     end do
@@ -671,7 +658,39 @@ module surface
     end do
     ! allocate the arrays used in the spline integration
     allocate(fr(nr),gr(nr),cf(3,nr))
-    close(99)
+
+    ! Set the composite Simpson weights once for all boundary segments
+    if(allocated(w2)) deallocate(w2)
+    if(allocated(w3)) deallocate(w3)
+    if(allocated(wi)) deallocate(wi)
+    allocate(w2(nzb2),w3(nzb3),wi(nzbi))
+
+    wi(1) = one
+    wi(nzbi) = one
+    wi(2:nzbi-1:2) = 4.0_wp
+    wi(3:nzbi-2:2) = 2.0_wp
+    wi = hi*wi/3.0_wp
+
+    w3(1) = one
+    w3(nzb3) = one
+    w3(2:nzb3-1:2) = 4.0_wp
+    w3(3:nzb3-2:2) = 2.0_wp
+    w3 = h3*w3/3.0_wp
+
+    w2(1) = one
+    w2(n2_half) = one
+    w2(2:n2_half-1:2) = 4.0_wp
+    w2(3:n2_half-2:2) = 2.0_wp
+    w2(n2_half+1) = one
+    w2(nzb2) = one
+    w2(n2_half+2:nzb2-1:2) = 4.0_wp
+    w2(n2_half+3:nzb2-2:2) = 2.0_wp
+    w2 = h2*w2/3.0_wp
+
+    ! save the prefactors for the errors of the Simpson rule
+    werr2 = h2**4/180.0_wp*lb2
+    werr3 = h3**4/180.0_wp*lb3
+    werri = hi**4/180.0_wp*lbi
 
     return
   end subroutine genpoints
@@ -939,11 +958,7 @@ subroutine writeerror(lam,sig0,nsig,nouf,fm2)
     !do the svd now!
     call rsvddcmp(Qmat(1:n12,:),s,v)
     
-    !Now proceed solving!
-    do j = 1,nsig
-        call rlinsolve(Rmat,v(:,j),w(:,j))
-    end do
-    !The error is now calculated from the singular vectors!
+    !Now proceed solving and compute the error from the singular vectors!
     do j = 1,nsig
         call rlinsolve(Rmat,v(:,j),w(:,j))
         error(j) = 5*( 33 / ( LL ** 2) + 6 / LL + 1)*norm(MATMUL(Amatr,w(:,j)))/norm(w(:,j))
@@ -995,9 +1010,6 @@ subroutine writeerror(lam,sig0,nsig,nouf,fm2)
     real(WP) :: el
     character(len=12) :: muoto
     integer :: n12,n22,nb11
-    
-    !re-organizing grid needs an index array
-    integer, dimension(:,:), allocatable :: integer
     
     ns = min(nbc,n2)
 
@@ -1350,50 +1362,6 @@ subroutine setgrid()
     allocate(f_r(nb,nm),dfr_r(nb,nm),dft_r(nb,nm),dfn_r(nb,nm),dftan_r(nb,nm))
     allocate(f_l(nb,nm),dfr_l(nb,nm),dft_l(nb,nm),dfn_l(nb,nm),dftan_l(nb,nm))
     allocate(fp(nr,nm))
-
-    ! set the weights used in the quadrature formula
-    if(allocated(w2)) deallocate(w2)
-    if(allocated(w3)) deallocate(w3)
-    if(allocated(wi)) deallocate(wi)
-    allocate(w2(nzb2),w3(nzb3),wi(nzbi))
-    ! here, the Simpson rule is used
-    ! this makes use of the fact that nzbi, nzb2 and nzb3 are even integers
-    ! nzb2 is divisible by four, because the 2nd boundary segment has two
-    ! separate parts.
-    wi(1) = one
-    w2(1) = one
-    w3(1) = one
-    wi(nzbi) = one
-    w2(nzb2) = one
-    w3(nzb3) = one
-    do ib = 2,nzbi-2,2
-      wi(ib) = 2.0_wp
-      wi(ib+1) = 4.0_wp
-    end do
-
-    do ib = 2,nzb2/2-2,2
-      w2(ib) = 2.0_wp
-      w2(ib+1) = 4.0_wp
-    end do
-    w2(nzb2/2) = one
-    w2(nzb2/2+1) = one
-    do ib = nzb2/2+2,nzb2-2,2
-      w2(ib) = 2.0_wp
-      w2(ib+1) = 4.0_wp
-    end do
-
-    do ib = 2,nzb3-2,2
-      w3(ib) = 2.0_wp
-      w3(ib+1) = 4.0_wp
-    end do
-    wi = hi*wi/3.0_wp
-    w2 = h2*w2/3.0_wp
-    w3 = h3*w3/3.0_wp
-
-    ! save the prefactors for the errors of the Simpson rule
-    werr2 = h2**4/180.0_wp*lb2
-    werr3 = h3**4/180.0_wp*lb3
-    werri = hi**4/180.0_wp*lbi
  
     !----------------------------------------------------------------------------!
     ! get the values of the basis functions and their derivatives at the         !
@@ -1606,13 +1574,14 @@ subroutine setgrid()
 
     deallocate(f_r,dfr_r,dft_r,dfn_r,dftan_r)
     deallocate(f_l,dfr_l,dft_l,dfn_l,dftan_l)
+    deallocate(fp,r,t,f,dfr,dft)
     return
   end subroutine getAB
 
   subroutine gethexagon(a,b,c,centres,corners,radii,sides)
     ! calculate the geodesics surrounding the hexagon, defined
     ! by the sides a,b and c
-    use util, only : angle
+    use util, only : angle, acosh
     use fermi, only : dist
     real(WP), intent(in) :: a,b,c
     ! array for the corners of the hexagon, to be calculated in
@@ -1623,7 +1592,7 @@ subroutine setgrid()
     ! The centres lie on the real axis.
     real(WP), intent(out) :: centres(5), radii(5), sides(6)
     ! other variables
-    real(WP) :: ta,tB,tc,b2,bn,d,s1,s2,sn,a2,a4
+    real(WP) :: ta,tB,tc,sn,a2,a4
     integer :: j
     !
     corners(1) = iu
@@ -1640,50 +1609,20 @@ subroutine setgrid()
     ! distance c from the imaginary axis
     tc = -asin(tanh(c))
     tB = angle(-sin(tc)+iu*cos(tc))
-    ! move the geodesic alpha so that side b gets the right length 
-    ! using bisection algorithm. 
-    b2 = 0.0_wp
-    d = 0.01_wp
-    s2=(radii(2)+centres(2))*cos(tB)/(1.0_wp-sin(tB))+d
-    do while(b2-b < 0.0_wp)
-      s2 = s2+d
-      radii(4) = s2*tan(tB)
-      centres(4) = s2/cos(tB)
-      ! solve the equations giving the radius and centre of geodesic b
-      centres(3) = (radii(2)**2-radii(4)**2-centres(2)**2+centres(4)**2)/2.0_wp/(centres(4)-centres(2))
-      radii(3) = sqrt((centres(4)-centres(3))**2-radii(4)**2)
-      a2 = atan(radii(3)/radii(2))
-      a4 = pi-atan(radii(3)/radii(4))
-      corners(3) = centres(2)+radii(2)*(cos(a2)+iu*sin(a2))
-      corners(4) = centres(4)+radii(4)*(cos(a4)+iu*sin(a4))
-      b2 = dist(corners(3),corners(4))
-      corners(5) = s2*(-sin(tc)+iu*cos(tc))
-      corners(6) = iu*s2
-    end do
-    s1 = s2-d
-    ! bisection algorithm starts
-    do while(s2-s1 > s2*eps)
-    !do while(s2-s1 > 1.0e-12_wp)
-      sn = (s2+s1)/2.0_wp
-      radii(4) = sn*tan(tB)
-      centres(4) = sn/cos(tB)
-      ! solve the equations giving the radius and centre of geodesic b
-      centres(3) = (radii(2)**2-radii(4)**2-centres(2)**2+   &
-                   centres(4)**2)/2.0_wp/(centres(4)-centres(2))
-      radii(3) = sqrt((centres(4)-centres(3))**2-radii(4)**2)
-      a2 = atan(radii(3)/radii(2))
-      a4 = pi-atan(radii(3)/radii(4))
-      corners(3) = centres(2)+radii(2)*(cos(a2)+iu*sin(a2))
-      corners(4) = centres(4)+radii(4)*(cos(a4)+iu*sin(a4))
-      bn = dist(corners(3),corners(4))
-      corners(5) = sn*(-sin(tc)+iu*cos(tc))
-      corners(6) = iu*sn
-      if(bn-b < 0.0_wp) then
-        s1 = sn
-      else
-        s2 = sn
-      end if
-    end do
+    ! Closed-form height sn = exp(ell1/2) from hyperbolic hexagon trigonometry
+    sn = exp(acosh((cosh(b)+cosh(a)*cosh(c))/(sinh(a)*sinh(c))))
+    radii(4) = sn*tan(tB)
+    centres(4) = sn/cos(tB)
+    ! solve the equations giving the radius and centre of geodesic b
+    centres(3) = (radii(2)**2-radii(4)**2-centres(2)**2+   &
+                 centres(4)**2)/2.0_wp/(centres(4)-centres(2))
+    radii(3) = sqrt((centres(4)-centres(3))**2-radii(4)**2)
+    a2 = atan(radii(3)/radii(2))
+    a4 = pi-atan(radii(3)/radii(4))
+    corners(3) = centres(2)+radii(2)*(cos(a2)+iu*sin(a2))
+    corners(4) = centres(4)+radii(4)*(cos(a4)+iu*sin(a4))
+    corners(5) = sn*(-sin(tc)+iu*cos(tc))
+    corners(6) = iu*sn
     radii(5) = abs(corners(6))
     ! calculate the side lengths
     do j = 1,6

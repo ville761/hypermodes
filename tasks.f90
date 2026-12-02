@@ -223,7 +223,7 @@ subroutine task2(infile,ell1,ell2,ell3,t1,t2,t3,N,nb1,rc,nr, &
   end do
 1 close(99)
   if(nlam <= 0) then
-    write(*,*) 'Error in task3: Wrong values of nlam.',nlam,size(lams)
+    write(*,*) 'Error in task2: Wrong values of nlam.',nlam
     stop
   end if
   allocate(lams(nlam))
@@ -397,7 +397,7 @@ subroutine task3(ell1,ell2,ell3,t1,t2,t3,dlam,N,nb1,rc, &
       write(99,fm2) lam,sigs(1:nsig)
     else
       write(*,*) 'Could not refine eigenvalue n:o',i
-      write(99,fm2) lam,s0(3*i-1,2:2+nsig-1)
+      write(99,fm2) s0(3*i-1,1),s0(3*i-1,2:2+nsig-1)
       cycle
     end if
   end do
@@ -471,7 +471,7 @@ subroutine task4(infile,ouf4,ell1,ell2,ell3,t1,t2,t3,N,nb1,rc,nr, &
   end do
 1 close(99)
   if(nlam <= 0) then
-    write(*,*) 'Error in task4: Wrong values of nlam.',nlam,size(lams)
+    write(*,*) 'Error in task4: Wrong values of nlam.',nlam
     stop
   end if
   allocate(lams(nlam))
@@ -536,7 +536,7 @@ subroutine task5(infile,dataoutfile,ell1,ell2,ell3,t1,t2,t3,N,nb1,rc,nsig,nr, &
   end do
 1 close(99)
   if(nlam <= 0) then
-    write(*,*) 'Error in task5: Wrong values of nlam.',nlam,size(lams)
+    write(*,*) 'Error in task5: Wrong values of nlam.',nlam
     stop
   end if
   allocate(lams(nlam))

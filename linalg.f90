@@ -143,7 +143,7 @@ module linalg
     real(WP), dimension(:,:), allocatable :: A2
     real(WP), dimension(:), allocatable :: tau,work
     integer :: i,j
-    integer*8 :: m,n,info,lwork,lda
+    integer(LAPACK_INT) :: m,n,info,lwork,lda
     ! LAPACK routines
     external :: DGEQRF,DORGQR
     m = size(A,1)
@@ -211,7 +211,7 @@ module linalg
     complex(WP), dimension(:,:), allocatable :: A2
     complex(WP), dimension(:), allocatable :: tau,work
     integer :: i,j
-    integer*8 :: m,n,info,lwork,lda
+    integer(LAPACK_INT) :: m,n,info,lwork,lda
     ! LAPACK routines
     external :: ZGEQRF,ZUNGQR
     m = size(A,1)
@@ -313,7 +313,7 @@ module linalg
     complex(WP), dimension(:,:), intent(out) :: u,v
 
     integer :: nb,i
-    integer*8 :: m,n,lda,ldu,ldvt,info,lwork
+    integer(LAPACK_INT) :: m,n,lda,ldu,ldvt,info,lwork
     complex(WP), dimension(:), allocatable :: work
     real(WP), dimension(:), allocatable :: sig,rwork
     complex(WP), dimension(:,:), allocatable :: A2,u2,vt
@@ -357,7 +357,7 @@ module linalg
     else
       ldu = (m/16+1)*16
     end if
-    allocate(u2(ldu,m))
+    allocate(u2(ldu,nb))
 
     ! lda should be >= n. It's worthwhile to choose it to be a multiple of 16
     if(mod(n,16) == 0) then
@@ -386,7 +386,7 @@ module linalg
     ! output
     call sort(nb,sig,s,ix)
     do i = 1,nb
-      u(:,i) = u2(:,ix(i))
+      u(:,i) = u2(1:m,ix(i))
       v(:,i) = conjg(vt(ix(i),:))
     end do
 
@@ -405,7 +405,7 @@ subroutine rsvddcmpc(A,s,v)
     complex(WP), dimension(:,:), intent(out) :: v
 
     integer :: nb,i
-    integer*8 :: m,n,lda,ldu,ldvt,info,lwork
+    integer(LAPACK_INT) :: m,n,lda,ldu,ldvt,info,lwork
     complex(WP), dimension(:), allocatable :: work
     real(WP), dimension(:), allocatable :: sig,rwork
     complex(WP), dimension(:,:), allocatable :: A2,u2,vt
@@ -440,13 +440,9 @@ subroutine rsvddcmpc(A,s,v)
      A2(m+1:lda,1:n) = zero
     end if
 
-    ! ditto for ldu
-    if(mod(m,16) == 0) then
-      ldu = m
-    else
-      ldu = (m/16+1)*16
-    end if
-    allocate(u2(ldu,m))
+    ! ldu is unused when JOBU = 'N'
+    ldu = 1
+    allocate(u2(1,1))
 
     ! lda should be >= n. It's worthwhile to choose it to be a multiple of 16
     if(mod(n,16) == 0) then
@@ -494,7 +490,7 @@ subroutine rsvddcmpc(A,s,v)
     real(WP), dimension(:,:), intent(out) :: v
 
     integer :: nb,i
-    integer*8 :: m,n,lda,ldu,ldvt,info,lwork
+    integer(LAPACK_INT) :: m,n,lda,ldu,ldvt,info,lwork
     real(WP), dimension(:), allocatable :: work
     real(WP), dimension(:), allocatable :: sig
     real(WP), dimension(:,:), allocatable :: A2,u2,vt
@@ -529,13 +525,9 @@ subroutine rsvddcmpc(A,s,v)
      A2(m+1:lda,1:n) = zero
     end if
 
-    ! ditto for ldu
-    if(mod(m,16) == 0) then
-      ldu = m
-    else
-      ldu = (m/16+1)*16
-    end if
-    allocate(u2(ldu,m))
+    ! ldu is unused when JOBU = 'N'
+    ldu = 1
+    allocate(u2(1,1))
 
     ! lda should be >= n. It's worthwhile to choose it to be a multiple of 16
     if(mod(n,16) == 0) then
@@ -583,7 +575,7 @@ subroutine rsvddcmpc(A,s,v)
     real(WP), dimension(:,:), intent(out) :: u,v
 
     integer :: nb,i
-    integer*8 :: m,n,lda,ldu,ldvt,info,lwork
+    integer(LAPACK_INT) :: m,n,lda,ldu,ldvt,info,lwork
     real(WP), dimension(:), allocatable :: work
     real(WP), dimension(:), allocatable :: sig
     real(WP), dimension(:,:), allocatable :: A2,u2,vt
@@ -627,7 +619,7 @@ subroutine rsvddcmpc(A,s,v)
     else
       ldu = (m/16+1)*16
     end if
-    allocate(u2(ldu,m))
+    allocate(u2(ldu,nb))
 
     ! lda should be >= n. It's worthwhile to choose it to be a multiple of 16
     if(mod(n,16) == 0) then
@@ -655,7 +647,7 @@ subroutine rsvddcmpc(A,s,v)
     ! output
     call sort(nb,sig,s,ix)
     do i = 1,nb
-      u(:,i) = u2(:,ix(i))
+      u(:,i) = u2(1:m,ix(i))
       v(:,i) = vt(ix(i),:)
     end do
 
@@ -673,7 +665,7 @@ subroutine rsvddcmpc(A,s,v)
     real(WP), dimension(:), intent(out) :: s
     integer, intent(in), optional :: ns
     integer :: nb,nf,nsig
-    integer*8 :: m,n,info,lda,lwork,ldu,ldvt
+    integer(LAPACK_INT) :: m,n,info,lda,lwork,ldu,ldvt
     complex(WP), dimension(1,1) :: u,vt ! dummy arrays
     complex(WP), dimension(:), allocatable :: work
     real(WP), dimension(:), allocatable :: sig,rwork,sig2
@@ -719,6 +711,10 @@ subroutine rsvddcmpc(A,s,v)
     allocate(work(lwork))
     ! get the singular values
     call ZGESVD('N','N',m,n,A2,lda,sig,u,ldu,vt,ldvt,work,lwork,RWORK,info)
+    if(info /= 0) then
+      write(*,*) 'Error in svdlistc. ZGESVD returns info = ',info
+      stop
+    end if
     ! sort 
     call sort(nb,sig,sig2,ix)
     ! sig is an array of singular values in descending order
@@ -735,7 +731,7 @@ subroutine rsvddcmpc(A,s,v)
     real(WP), dimension(:), intent(out) :: s
     integer, intent(in), optional :: ns
     integer :: nb,nf,nsig
-    integer*8 :: m,n,info,lda,lwork,ldu,ldvt
+    integer(LAPACK_INT) :: m,n,info,lda,lwork,ldu,ldvt
     real(WP), dimension(1,1) :: u,vt ! dummy arrays
     real(WP), dimension(:), allocatable :: work
     real(WP), dimension(:), allocatable :: sig,sig2
@@ -781,6 +777,10 @@ subroutine rsvddcmpc(A,s,v)
     allocate(work(lwork))
     ! get the singular values
     call DGESVD('N','N',m,n,A2,lda,sig,u,ldu,vt,ldvt,work,lwork,info)
+    if(info /= 0) then
+      write(*,*) 'Error in svdlistr. DGESVD returns info = ',info
+      stop
+    end if
     ! sort 
     call sort(nb,sig,sig2,ix)
     ! sig is an array of singular values in descending order
@@ -799,13 +799,13 @@ subroutine rsvddcmpc(A,s,v)
     real(WP), dimension(:), intent(out) :: s
     integer, intent(in), optional :: ns
     integer :: nb,nf,nsig
-    integer*8 :: m,n,info,lda,lwork,ldu,ldvt
+    integer(LAPACK_INT) :: m,n,info,lda,lwork,ldu,ldvt
     complex(WP), dimension(1,1) :: u,vt ! dummy arrays
     complex(WP), dimension(:), allocatable :: work
     real(WP), dimension(:), allocatable :: sig,rwork,sig2
     complex(WP), dimension(:,:), allocatable :: A2
     integer, dimension(:), allocatable :: ix
-    integer*8, dimension(:), allocatable :: iwork
+    integer(LAPACK_INT), dimension(:), allocatable :: iwork
     ! LAPACK routine
     external :: ZGESDD
     m = size(A,1)
@@ -830,6 +830,9 @@ subroutine rsvddcmpc(A,s,v)
     end if
     allocate(A2(lda,n))
     A2(1:m,1:n) = A
+    if (lda>m) then
+      A2(m+1:lda,1:n) = zero
+    end if
     allocate(rwork(5*nb),sig(nb),sig2(nb),ix(nb),iwork(8*nb))
     ! determine the optimal size of the work array
     allocate(work(1))
@@ -842,6 +845,10 @@ subroutine rsvddcmpc(A,s,v)
     allocate(work(lwork))
     ! get the singular values
     call ZGESDD('N',m,n,A2,lda,sig,u,ldu,vt,ldvt,work,lwork,rwork,iwork,info)
+    if(info /= 0) then
+      write(*,*) 'Error in svdlist3. ZGESDD returns info = ',info
+      stop
+    end if
     ! sort 
     call sort(nb,sig,sig2,ix)
     ! sig is an array of singular values in descending order
@@ -1003,7 +1010,7 @@ subroutine rsvddcmpc(A,s,v)
     complex(WP), dimension(:,:) :: A
     real(WP), dimension(size(A,1)) :: x
     complex(WP), dimension(size(A,1),size(A,2)) :: A2
-    integer*8 :: n,lwork,info
+    integer(LAPACK_INT) :: n,lwork,info
     complex(WP), dimension(:), allocatable :: work
     real(WP), dimension(:), allocatable :: rwork
     external :: ZHEEV
@@ -1020,6 +1027,7 @@ subroutine rsvddcmpc(A,s,v)
       write(*,*) 'Error in eigval. ZHEEV returns info = ',info
       stop
     end if
+    deallocate(work,rwork)
     return
   end function eigval
 
@@ -1034,7 +1042,7 @@ subroutine rsvddcmpc(A,s,v)
     complex(WP), dimension(:), allocatable :: work
     real(WP), dimension(:), allocatable :: rwork
     complex(WP), dimension(1,1) :: vl,vr
-    integer*8 :: n,info,lda,lwork
+    integer(LAPACK_INT) :: n,info,lda,lwork
     external :: ZGEEV
     n = size(A,1)
     if(size(A,2) /= n) then
@@ -1050,6 +1058,7 @@ subroutine rsvddcmpc(A,s,v)
       write(*,*) 'Error in eigval. ZGEEV returns info = ',info
       stop
     end if
+    deallocate(work,rwork)
     return
   end function eigval2
 
@@ -1116,8 +1125,8 @@ subroutine rsvddcmpc(A,s,v)
     ! calculate the matrix product A^-1.B of two square matrices
     complex(WP), dimension(:,:), intent(in) :: A,B
     complex(WP), dimension(size(A,1),size(A,2)) :: C,D
-    integer*8, dimension(:), allocatable :: ipiv
-    integer*8 :: n,info
+    integer(LAPACK_INT), dimension(:), allocatable :: ipiv
+    integer(LAPACK_INT) :: n,info
     external :: ZGESV ! LAPACK routine
     n = size(A,1)
     if(size(A,2) /= n .or. size(B,1) /= n .or. size(B,2) /= n) then
