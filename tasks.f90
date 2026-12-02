@@ -38,16 +38,16 @@ integer, private :: ncom
 contains
 
 subroutine task1(ell1,ell2,ell3,t1,t2,t3,N,lam0,lam1,dlam1,dlam2,nb1,ouf,rc, &
-    nsig,bisec,nbi,sig0,ouf2,nr,rtol,atol,tans)
+    nsig,bisec,nbi,sig0,ouf2,nr,rtol,atol,tans,genus,ell_arr,twist_arr,pants_arr,chart_mode)
   ! This routine can be called from the main routine. It searches for
   ! the eigenvalues of the Laplace operator on a hyperbolic surface
   ! given by MW - Fenchel-Nielsen parameters.
 
   use params
-  use surface, only : init, getrelsingval
+  use surface, only : init, init_general, getrelsingval
   use util, only : free_memory
   implicit none
-  integer, parameter :: nsmax = 9 ! max number of singular values given
+  integer, parameter :: nsmax = 64 ! max number of singular values given
 
   real(WP), intent(in) :: ell1,ell2,ell3 ! length parameters
   real(WP), intent(in) :: t1,t2,t3 ! twisting parameters
@@ -55,6 +55,9 @@ subroutine task1(ell1,ell2,ell3,t1,t2,t3,N,lam0,lam1,dlam1,dlam2,nb1,ouf,rc, &
   real(WP), intent(in) :: lam0,lam1,dlam1,dlam2,rc,sig0,rtol,atol
   character(len=*), intent(in) :: ouf,ouf2
   logical, intent(in) :: bisec,tans
+  integer, intent(in), optional :: genus, chart_mode
+  real(WP), dimension(:), intent(in), optional :: ell_arr, twist_arr
+  integer, dimension(:,:), intent(in), optional :: pants_arr
 
   real(WP) :: x1,x2,x3,y1,y2,y3,dlam,lam,dchunk,c_lo,c_hi
   real(WP), dimension(nsmax) :: cur_sigs,tmp_sigs
@@ -84,17 +87,17 @@ subroutine task1(ell1,ell2,ell3,t1,t2,t3,N,lam0,lam1,dlam1,dlam2,nb1,ouf,rc, &
   ! output formats
   if(prec < 10) then
     write(fm1,10) prec+10,prec
-    if(nsig < 9) then
-      write(fm2,11) nsig+1,prec+10,prec
+    if(ns < 9) then
+      write(fm2,11) ns+1,prec+10,prec
     else
-      write(fm2,12) nsig+1,prec+10,prec
+      write(fm2,12) ns+1,prec+10,prec
     end if
    else
     write(fm1,13) prec+10,prec
-    if(nsig < 9) then
-      write(fm2,14) nsig+1,prec+10,prec
+    if(ns < 9) then
+      write(fm2,14) ns+1,prec+10,prec
     else
-      write(fm2,15) nsig+1,prec+10,prec
+      write(fm2,15) ns+1,prec+10,prec
     end if
    end if
 10 format('(2G',I2,'.',I1,')')
@@ -105,10 +108,11 @@ subroutine task1(ell1,ell2,ell3,t1,t2,t3,N,lam0,lam1,dlam1,dlam2,nb1,ouf,rc, &
 15 format('(',I2,'G',I2,'.',I2,')')
 
   ! initialize the surface
-  !call init(ell1,ell2,ell3,t1,t2,t3,N,nb1,nr,rc,rtol,atol, &
-  !  ni,tans,lam1)
-  call init(ell1,ell2,ell3,t1,t2,t3,N,nb1,nr,rc,rtol,atol, &
-    tans)
+  if(present(genus)) then
+    call init_general(genus, ell_arr, twist_arr, pants_arr, N, nb1, nr, rc, rtol, atol, tans, chart_mode)
+  else
+    call init(ell1,ell2,ell3,t1,t2,t3,N,nb1,nr,rc,rtol,atol,tans)
+  end if
 
   !----------------------------------------------------------------!
   ! Compute the smallest singular value for various values of the           !
@@ -234,7 +238,7 @@ end subroutine task1
 
 
 subroutine task2(infile,ell1,ell2,ell3,t1,t2,t3,N,nb1,rc,nr, &
-  rtol,atol,tans,sig0,nsig)
+  rtol,atol,tans,sig0,nsig,genus,ell_arr,twist_arr,pants_arr,chart_mode)
 
   !-----------------------------------------------------------------------------!
   ! This task  writes the eigenvectors obtained                                 !
@@ -243,7 +247,7 @@ subroutine task2(infile,ell1,ell2,ell3,t1,t2,t3,N,nb1,rc,nr, &
   !-----------------------------------------------------------------------------!
 
   use params
-  use surface, only : init, writeevec
+  use surface, only : init, init_general, writeevec
   implicit none
 
   character(len=*) :: infile
@@ -253,6 +257,9 @@ subroutine task2(infile,ell1,ell2,ell3,t1,t2,t3,N,nb1,rc,nr, &
   real(WP), intent(in) :: rc,rtol,atol,sig0
   logical, intent(in) :: tans
   integer, intent(in) :: nsig
+  integer, intent(in), optional :: genus, chart_mode
+  real(WP), dimension(:), intent(in), optional :: ell_arr, twist_arr
+  integer, dimension(:,:), intent(in), optional :: pants_arr
 
   real(WP), dimension(:), allocatable :: lams
   real(WP) :: lam
@@ -294,7 +301,11 @@ subroutine task2(infile,ell1,ell2,ell3,t1,t2,t3,N,nb1,rc,nr, &
   close(99)
 
   ! initialize the surface
-  call init(ell1,ell2,ell3,t1,t2,t3,N,nb1,nr,rc,rtol,atol,tans)
+  if(present(genus)) then
+    call init_general(genus, ell_arr, twist_arr, pants_arr, N, nb1, nr, rc, rtol, atol, tans, chart_mode)
+  else
+    call init(ell1,ell2,ell3,t1,t2,t3,N,nb1,nr,rc,rtol,atol,tans)
+  end if
 
   do ilam = 1, nlam
     write(*,*) 'lambda = ', lams(ilam)
@@ -319,13 +330,13 @@ end subroutine task2
 
 
 subroutine task3(ell1,ell2,ell3,t1,t2,t3,dlam,N,nb1,rc, &
-    nsig,nbi,ouf2,ouf3,nr,rtol,atol,tans)
+    nsig,nbi,ouf2,ouf3,nr,rtol,atol,tans,genus,ell_arr,twist_arr,pants_arr,chart_mode)
 
   ! this routine takes previously calculated eigenvalues, and tries to refine
   ! them.
 
   use params
-  use surface, only : init, getrelsingval
+  use surface, only : init, init_general, getrelsingval
   implicit none
 
   real(WP), intent(in) :: ell1,ell2,ell3 ! length parameters
@@ -334,6 +345,9 @@ subroutine task3(ell1,ell2,ell3,t1,t2,t3,dlam,N,nb1,rc, &
   character(len=*), intent(in) :: ouf2,ouf3
   real(WP), intent(in) :: rc,rtol,atol,dlam
   logical, intent(in) :: tans
+  integer, intent(in), optional :: genus, chart_mode
+  real(WP), dimension(:), intent(in), optional :: ell_arr, twist_arr
+  integer, dimension(:,:), intent(in), optional :: pants_arr
 
   real(WP), dimension(:), allocatable :: lams
   integer :: ilam,i0,nlam,iovar
@@ -425,7 +439,11 @@ subroutine task3(ell1,ell2,ell3,t1,t2,t3,dlam,N,nb1,rc, &
   end do
 
   ! initialize the surface
-  call init(ell1,ell2,ell3,t1,t2,t3,N,nb1,nr,rc,rtol,atol,tans)
+  if(present(genus)) then
+    call init_general(genus, ell_arr, twist_arr, pants_arr, N, nb1, nr, rc, rtol, atol, tans, chart_mode)
+  else
+    call init(ell1,ell2,ell3,t1,t2,t3,N,nb1,nr,rc,rtol,atol,tans)
+  end if
 
   allocate(out_lam(nlam), out_sigs(nsig, nlam), refined(nlam))
   write(*,*) 'Improving the eigenvalues...'
@@ -478,14 +496,14 @@ end subroutine task3
 
 
 subroutine task4(infile,ouf4,ell1,ell2,ell3,t1,t2,t3,N,nb1,rc,nr, &
-  rtol,atol,tans,sig0,nsig,ilam0)
+  rtol,atol,tans,sig0,nsig,ilam0,genus,ell_arr,twist_arr,pants_arr,chart_mode)
 
   !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
   !This gives an error estimate for a given list of eigenvalues!
   !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
 
   use params
-  use surface, only : init, compute_error
+  use surface, only : init, init_general, compute_error
   implicit none
 
   character(len=*) :: infile
@@ -496,7 +514,9 @@ subroutine task4(infile,ouf4,ell1,ell2,ell3,t1,t2,t3,N,nb1,rc,nr, &
   real(WP), intent(in) :: rc,rtol,atol,sig0
   logical, intent(in) :: tans
   integer, intent(in) :: nsig
-  integer, intent(in), optional :: ilam0
+  integer, intent(in), optional :: ilam0, genus, chart_mode
+  real(WP), dimension(:), intent(in), optional :: ell_arr, twist_arr
+  integer, dimension(:,:), intent(in), optional :: pants_arr
   
   integer :: ierr,my_id,nthreads
   character(len=100) :: fm1,fm2
@@ -567,7 +587,11 @@ subroutine task4(infile,ouf4,ell1,ell2,ell3,t1,t2,t3,N,nb1,rc,nr, &
   close(99)
 
   ! initialize the surface
-  call init(ell1,ell2,ell3,t1,t2,t3,N,nb1,nr,rc,rtol,atol,tans)
+  if(present(genus)) then
+    call init_general(genus, ell_arr, twist_arr, pants_arr, N, nb1, nr, rc, rtol, atol, tans, chart_mode)
+  else
+    call init(ell1,ell2,ell3,t1,t2,t3,N,nb1,nr,rc,rtol,atol,tans)
+  end if
 
   i0 = 0
   if(present(ilam0)) then
@@ -595,7 +619,7 @@ end subroutine task4
 
 
 subroutine task5(infile,dataoutfile,ell1,ell2,ell3,t1,t2,t3,N,nb1,rc,nsig,nr, &
-  rtol,atol,dl,sig0,tans)
+  rtol,atol,dl,sig0,tans,genus,ell_arr,twist_arr,pants_arr,chart_mode)
 
   !--------------------------------------------------------------!
   ! This routine can be called from the main routine. It takes a !
@@ -607,7 +631,7 @@ subroutine task5(infile,dataoutfile,ell1,ell2,ell3,t1,t2,t3,N,nb1,rc,nsig,nr, &
   !--------------------------------------------------------------!
 
   use params
-  use surface, only : init, plot
+  use surface, only : init, init_general, plot
   implicit none
 
   character(len=*) :: infile, dataoutfile
@@ -616,6 +640,9 @@ subroutine task5(infile,dataoutfile,ell1,ell2,ell3,t1,t2,t3,N,nb1,rc,nsig,nr, &
   integer, intent(in) :: nsig, N, nb1, nr
   real(WP), intent(in) :: rc,rtol,atol,dl,sig0
   logical, intent(in) :: tans
+  integer, intent(in), optional :: genus, chart_mode
+  real(WP), dimension(:), intent(in), optional :: ell_arr, twist_arr
+  integer, dimension(:,:), intent(in), optional :: pants_arr
 
   real(WP), dimension(:), allocatable :: lams
   real(WP) :: lam
@@ -657,7 +684,11 @@ subroutine task5(infile,dataoutfile,ell1,ell2,ell3,t1,t2,t3,N,nb1,rc,nsig,nr, &
   close(99)
 
   ! initialize the surface
-  call init(ell1,ell2,ell3,t1,t2,t3,N,nb1,nr,rc,rtol,atol,tans)
+  if(present(genus)) then
+    call init_general(genus, ell_arr, twist_arr, pants_arr, N, nb1, nr, rc, rtol, atol, tans, chart_mode)
+  else
+    call init(ell1,ell2,ell3,t1,t2,t3,N,nb1,nr,rc,rtol,atol,tans)
+  end if
 
   open(98,file=dataoutfile,status='unknown',iostat=iovar,iomsg=iomsg_buf)
   if(iovar /= 0) then

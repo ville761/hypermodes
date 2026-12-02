@@ -15,6 +15,7 @@ program test_unit
   call test_linalg_subspace_svd()
   call test_linalg_complex_lapack()
   call test_surface_bolza_ground_state()
+  call test_surface_multichart_bolza_and_dumbbell()
 
   call test_summary()
 
@@ -598,5 +599,107 @@ contains
 
     call end_test()
   end subroutine test_basis_chart_modes
+
+  subroutine test_surface_multichart_bolza_and_dumbbell()
+    use surface, only : init_general, getrelsingval, get_num_sectors
+    use util, only : brent_min_step
+    real(WP), parameter :: ell_bolza(3) = [ &
+      4.8969048953561515800106198272717_wp, &
+      3.0571418389619963225449123695873_wp, &
+      3.0571418389619963225449123695873_wp ]
+    real(WP), parameter :: tw_bolza(3) = [0.5_wp, zero, zero]
+    integer, parameter :: p_theta(3, 2) = reshape([1, 3, 2, 1, 2, 3], [3, 2])
+    integer, parameter :: p_dumb(3, 2)  = reshape([1, 2, 2, 1, 3, 3], [3, 2])
+    real(WP), parameter :: ell_th(3)   = [5.0_wp, 3.0_wp, 3.0_wp]
+    real(WP), parameter :: ell_db(3)   = [4.70863671144199_wp, 3.0_wp, 3.0_wp]
+    real(WP), parameter :: tw_zero(3)  = [zero, zero, zero]
+    real(WP), parameter :: lam_cmp(3) = [3.83888725884306_wp, 5.35360134118940_wp, 3.5_wp]
+    real(WP) :: sigs(5), s_ser(5, 3), s_par(5, 3)
+    real(WP) :: grid_lam(25), grid_sig(25), ax, bx, xx, fx, wx, fw, vx, fv, d_st, e_st, tol1, u, fu
+    integer :: k, idx_min
+    logical :: conv
+
+    call begin_test('surface: Option A multi-chart Bolza consistency and Dumbbell isometry')
+
+    ! 1. Two-chart Option A Bolza reproduces exact eigenvalues and multiplicities
+    call init_general(2, ell_bolza, tw_bolza, p_theta, 35, 40, 12, -0.8_wp, 1.0e-12_wp, 1.0e-12_wp, .true., 1)
+    call assert_eq_int(get_num_sectors(), 1, 'general mode should report 1 global sector')
+
+    call getrelsingval(3.83888725884306_wp, sigs)
+    call assert_true(sigs(1) < 1.0e-8_wp, 'Option A sigs(1) not small at Bolza lambda_1')
+    call assert_true(sigs(3) < 1.0e-8_wp, 'Option A sigs(3) not small at Bolza lambda_1')
+    call assert_true(sigs(4) > 0.1_wp, 'Option A sigs(4) unexpectedly small at Bolza lambda_1')
+
+    call getrelsingval(5.35360134118940_wp, sigs)
+    call assert_true(sigs(1) < 1.0e-8_wp, 'Option A sigs(1) not small at Bolza lambda_2')
+    call assert_true(sigs(4) < 1.0e-8_wp, 'Option A sigs(4) not small at Bolza lambda_2')
+    call assert_true(sigs(5) > 0.1_wp, 'Option A sigs(5) unexpectedly small at Bolza lambda_2')
+
+    do k = 1, 3
+      call getrelsingval(lam_cmp(k), s_ser(:, k))
+    end do
+!$omp parallel do default(shared) private(k) schedule(dynamic, 1)
+    do k = 1, 3
+      call getrelsingval(lam_cmp(k), s_par(:, k))
+    end do
+!$omp end parallel do
+    call assert_near_real(maxval(abs(s_par - s_ser)), zero, 1.0e-12_wp, &
+      'OpenMP parallel Option A getrelsingval disagrees with serial')
+
+    ! 2. Locate first eigenvalue on Theta(5, 3, 3) then check isometric Dumbbell(4.70863671144199, 3, 3)
+    call init_general(2, ell_th, tw_zero, p_theta, 24, 28, 10, -0.8_wp, 1.0e-12_wp, 1.0e-12_wp, .true., 1)
+    do k = 1, 25
+      grid_lam(k) = 0.5_wp + 0.12_wp * real(k - 1, wp)
+      call getrelsingval(grid_lam(k), sigs)
+      grid_sig(k) = sigs(1)
+    end do
+    idx_min = minloc(grid_sig, dim=1)
+    call assert_true(idx_min > 1 .and. idx_min < 25, 'failed to bracket first Theta eigenvalue')
+    ax = grid_lam(idx_min - 1)
+    xx = grid_lam(idx_min)
+    bx = grid_lam(idx_min + 1)
+    fx = grid_sig(idx_min)**2
+    if(grid_sig(idx_min - 1)**2 <= grid_sig(idx_min + 1)**2) then
+      wx = ax; fw = grid_sig(idx_min - 1)**2; vx = bx; fv = grid_sig(idx_min + 1)**2
+    else
+      wx = bx; fw = grid_sig(idx_min + 1)**2; vx = ax; fv = grid_sig(idx_min - 1)**2
+    end if
+    e_st = two * (bx - ax); d_st = bx - ax
+    do k = 1, 10
+      tol1 = 4.0_wp * eps * max(one, abs(xx))
+      call brent_min_step(ax, bx, xx, fx, wx, fw, vx, fv, d_st, e_st, tol1, u, conv)
+      if(conv) exit
+      call getrelsingval(u, sigs)
+      fu = sigs(1)**2
+      if(fu <= fx) then
+        if(u < xx) then
+          bx = xx
+        else
+          ax = xx
+        end if
+        vx = wx; fv = fw; wx = xx; fw = fx; xx = u; fx = fu
+      else
+        if(u < xx) then
+          ax = u
+        else
+          bx = u
+        end if
+        if(fu <= fw .or. wx == xx) then
+          vx = wx; fv = fw; wx = u; fw = fu
+        else if(fu <= fv .or. vx == xx .or. vx == wx) then
+          vx = u; fv = fu
+        end if
+      end if
+    end do
+    call getrelsingval(xx, sigs)
+    call assert_true(sigs(1) < 1.0e-7_wp, 'Theta first eigenvalue did not converge')
+
+    call init_general(2, ell_db, tw_zero, p_dumb, 24, 28, 10, -0.8_wp, 1.0e-12_wp, 1.0e-12_wp, .true., 1)
+    call getrelsingval(xx, sigs)
+    call assert_true(sigs(1) < 1.0e-7_wp, 'Dumbbell failed to vanish at Theta eigenvalue')
+    call assert_true(sigs(2) > 0.05_wp, 'Dumbbell multiplicity mismatch at simple first eigenvalue')
+
+    call end_test()
+  end subroutine test_surface_multichart_bolza_and_dumbbell
 
 end program test_unit

@@ -33,12 +33,82 @@ module surface
   ! Birkhaeuser (Boston, 1992).
 
   use params
+  !$ use omp_lib
   use, intrinsic :: iso_fortran_env, only : error_unit
   implicit none
 
   private
-  public :: init,getrelsingval,getrelsingval_sector,get_num_sectors, &
+  public :: init,init_general,getrelsingval,getrelsingval_sector,get_num_sectors, &
             writeevec,writeerror,compute_error,plot
+
+  interface init
+    module procedure init_legacy, init_general
+  end interface init
+
+  !----------------------------!
+  ! Multi-chart data structures!
+  !----------------------------!
+  type :: pants_geom_t
+    integer :: cuffs(3) = 0
+    integer :: perm(3) = 0
+    integer :: inv_perm(3) = 0
+    real(WP) :: L_abc(3) = zero
+    real(WP) :: a = zero, b = zero, c = zero
+    real(WP) :: centres(5) = zero, radii(5) = zero, sides(6) = zero
+    complex(WP) :: corners(6) = (zero, zero)
+    integer :: chart_id = 0
+    logical :: is_left_half = .false.
+  end type pants_geom_t
+
+  type :: cuff_t
+    real(WP) :: length = zero, twist = zero
+    integer :: pants_id(2) = 0, slot_id(2) = 0
+    logical :: is_paired_axis = .false.
+  end type cuff_t
+
+  type :: chart_t
+    integer :: chart_id = 0, pants_r = 0, pants_l = 0, paired_cuff = 0
+    logical :: is_paired = .false.
+    real(WP) :: ell_ref = zero, tau_ref = zero
+    integer :: N_k = 0, n2 = 0, col_start = 0, col_end = 0
+    integer :: nb_pts = 0, nb_rows = 0
+    complex(WP), dimension(:), allocatable :: zb
+    real(WP), dimension(:), allocatable :: rb, tb
+    real(WP), dimension(:,:), allocatable :: normals_rt, tangents_rt
+    real(WP) :: r_min = zero, r_max = zero, rc = zero
+    integer :: nr_col = 0
+    real(WP), dimension(:), allocatable :: rp, wrp, rs_all
+    integer, dimension(:), allocatable :: ix_all
+    real(WP), dimension(:,:), allocatable :: cos_b, sin_b
+  end type chart_t
+
+  type :: seam_t
+    integer :: chart1 = 0, chart2 = 0, npts = 0, a_row_start = 0
+    integer, dimension(:), allocatable :: idx1, idx2, b_row1, b_row2
+    real(WP), dimension(:), allocatable :: sqrt_w
+  end type seam_t
+
+  type :: surface_t
+    integer :: genus = 2, npants = 0, ncuffs = 0, ncharts = 0, nseams = 0
+    integer :: n1 = 0, n2 = 0, sympldim = 0
+    real(WP) :: LL = zero
+    type(pants_geom_t), dimension(:), allocatable :: pants
+    type(cuff_t), dimension(:), allocatable :: cuffs
+    type(chart_t), dimension(:), allocatable :: charts
+    type(seam_t), dimension(:), allocatable :: seams
+  end type surface_t
+
+  type :: grid_chunk_t
+    integer :: ngrid = 0, nin = 0
+    integer, dimension(:), allocatable :: igrid
+    real(WP), dimension(:), allocatable :: rgrid, tgrid
+    complex(WP), dimension(:), allocatable :: zgrid
+  end type grid_chunk_t
+
+  logical, private :: is_legacy_mode = .true.
+  type(surface_t), private :: surf
+  type(grid_chunk_t), dimension(:), allocatable, private :: multi_grid
+  logical, private :: multi_grid_ready = .false.
 
   !----------------------------!
   ! Fenchel-Nielsen parameters !
@@ -183,9 +253,9 @@ module surface
   
   contains
 
-  subroutine init(ell1_,ell2_,ell3_,t1_,t2_,t3_,n_,nb1_,nr_,rc_, &
+  subroutine init_legacy(ell1_,ell2_,ell3_,t1_,t2_,t3_,n_,nb1_,nr_,rc_, &
     rtol_,atol_,tans_,lam1_,ode_method_)
-    ! subroutine which initializes the module data
+    ! subroutine which initializes the module data (legacy genus-2 theta fast path)
     use util, only : sort
     real(WP), intent(in) :: ell1_,ell2_,ell3_,rc_,t1_,t2_,t3_,rtol_,atol_
     integer, intent(in) :: n_,nb1_,nr_
@@ -198,6 +268,11 @@ module surface
     integer, dimension(:), allocatable :: sec_assign, sec_pos
     logical :: has_refl
     real(WP), dimension(:), allocatable :: r_all, theta_b
+
+    is_legacy_mode = .true.
+    call deallocate_surface_t(surf)
+    call deallocate_multi_grid()
+    call deallocate_legacy_arrays()
 
     if(ell1_ <= zero .or. ell2_ <= zero .or. ell3_ <= zero) then
       call fatal_error('Error in surface::init: Lengths ell1, ell2, ell3 must be > 0.')
@@ -424,7 +499,7 @@ module surface
     Vol = 2.0_wp*ell1*rc
 
     return
-  end subroutine init
+  end subroutine init_legacy
 
   subroutine genpoints()
     
@@ -901,6 +976,14 @@ module surface
     real(WP), dimension(:,:), allocatable :: A_loc, B_loc
     integer :: ns, nk, s1, s2
 
+    if(.not. is_legacy_mode) then
+      if(isec /= 1) then
+        call fatal_error('Error in getrelsingval_sector: Only sector 1 exists in general multi-chart mode.')
+      end if
+      call getrelsingval_multi(lam, sig)
+      return
+    end if
+
     if(isec < 1 .or. isec > nsec) then
       call fatal_error('Error in getrelsingval_sector: Sector index out of range.')
     end if
@@ -934,6 +1017,11 @@ module surface
     integer, dimension(:), allocatable :: ix
     integer :: ns, k, nk, s1, s2, nsk, ntot, offset
     logical :: do_sym
+
+    if(.not. is_legacy_mode) then
+      call getrelsingval_multi(lam, sig)
+      return
+    end if
 
     do_sym = .true.
     if(present(use_sym)) do_sym = use_sym
@@ -1058,6 +1146,11 @@ subroutine writeevec(lam,sig0,nsig,nouf)
     integer :: n12,n22,nb11
 
     real(WP), dimension(:,:), allocatable :: minner ! matrix of inner product of degenerate eigenvalues
+
+    if(.not. is_legacy_mode) then
+      call writeevec_multi(lam, sig0, nsig, nouf)
+      return
+    end if
 
     ns = min(nbc,n2)
 
@@ -1214,6 +1307,11 @@ subroutine writeevec(lam,sig0,nsig,nouf)
     real(WP), dimension(:), allocatable :: s, nrms_loc
     integer :: ns, j
 
+    if(.not. is_legacy_mode) then
+      call compute_error_multi(lam, nsig, err_out)
+      return
+    end if
+
     ns = min(nbc, n2)
     if(nsig < 1 .or. nsig > ns .or. size(err_out) < nsig) then
       call fatal_error('Error in compute_error: nsig out of valid range.')
@@ -1304,7 +1402,12 @@ subroutine writeerror(lam,sig0,nsig,nouf,fm2)
     real(WP) :: el
     character(len=12) :: muoto
     integer :: n12,n22,nb11
-    
+
+    if(.not. is_legacy_mode) then
+      call plot_multi(lam, nsig, nouf, dl_, sig0)
+      return
+    end if
+
     ns = min(nbc,n2)
     if(nsig < 1 .or. nsig > ns) then
       call fatal_error('Error in plot: nsig out of valid range.')
@@ -2044,6 +2147,1161 @@ subroutine tocomplex(x,y)
   end if
  end do
  end subroutine tocomplex
+
+  subroutine deallocate_legacy_arrays()
+    ! Release legacy allocatable module arrays when re-initializing.
+    if(allocated(zb_r)) deallocate(zb_r)
+    if(allocated(zb_l)) deallocate(zb_l)
+    if(allocated(rb_r)) deallocate(rb_r)
+    if(allocated(tb_r)) deallocate(tb_r)
+    if(allocated(rb_l)) deallocate(rb_l)
+    if(allocated(tb_l)) deallocate(tb_l)
+    if(allocated(normals_r)) deallocate(normals_r)
+    if(allocated(normals_l)) deallocate(normals_l)
+    if(allocated(tangents_r)) deallocate(tangents_r)
+    if(allocated(tangents_l)) deallocate(tangents_l)
+    if(allocated(izb2)) deallocate(izb2)
+    if(allocated(izb3)) deallocate(izb3)
+    if(allocated(izbi)) deallocate(izbi)
+    if(allocated(izbir)) deallocate(izbir)
+    if(allocated(sympl)) deallocate(sympl)
+    if(allocated(dsympl)) deallocate(dsympl)
+    if(allocated(rp)) deallocate(rp)
+    if(allocated(tp)) deallocate(tp)
+    if(allocated(wrp)) deallocate(wrp)
+    if(allocated(w2)) deallocate(w2)
+    if(allocated(w3)) deallocate(w3)
+    if(allocated(wi)) deallocate(wi)
+    if(allocated(sqrt_wi)) deallocate(sqrt_wi)
+    if(allocated(sqrt_w2)) deallocate(sqrt_w2)
+    if(allocated(sqrt_w3)) deallocate(sqrt_w3)
+    if(allocated(rs_all)) deallocate(rs_all)
+    if(allocated(ix_all)) deallocate(ix_all)
+    if(allocated(is_neg_b)) deallocate(is_neg_b)
+    if(allocated(cos_b)) deallocate(cos_b)
+    if(allocated(sin_b)) deallocate(sin_b)
+    if(allocated(col_map)) deallocate(col_map)
+    if(allocated(orig_col)) deallocate(orig_col)
+    if(allocated(igrid)) deallocate(igrid)
+    if(allocated(rgrid)) deallocate(rgrid)
+    if(allocated(tgrid)) deallocate(tgrid)
+    if(allocated(zgrid)) deallocate(zgrid)
+  end subroutine deallocate_legacy_arrays
+
+  subroutine deallocate_surface_t(s)
+    ! Release all allocatable fields inside a surface_t instance.
+    type(surface_t), intent(inout) :: s
+    integer :: k
+    if(allocated(s%pants)) deallocate(s%pants)
+    if(allocated(s%cuffs)) deallocate(s%cuffs)
+    if(allocated(s%charts)) then
+      do k = 1, size(s%charts)
+        if(allocated(s%charts(k)%zb)) deallocate(s%charts(k)%zb)
+        if(allocated(s%charts(k)%rb)) deallocate(s%charts(k)%rb)
+        if(allocated(s%charts(k)%tb)) deallocate(s%charts(k)%tb)
+        if(allocated(s%charts(k)%normals_rt)) deallocate(s%charts(k)%normals_rt)
+        if(allocated(s%charts(k)%tangents_rt)) deallocate(s%charts(k)%tangents_rt)
+        if(allocated(s%charts(k)%rp)) deallocate(s%charts(k)%rp)
+        if(allocated(s%charts(k)%wrp)) deallocate(s%charts(k)%wrp)
+        if(allocated(s%charts(k)%rs_all)) deallocate(s%charts(k)%rs_all)
+        if(allocated(s%charts(k)%ix_all)) deallocate(s%charts(k)%ix_all)
+        if(allocated(s%charts(k)%cos_b)) deallocate(s%charts(k)%cos_b)
+        if(allocated(s%charts(k)%sin_b)) deallocate(s%charts(k)%sin_b)
+      end do
+      deallocate(s%charts)
+    end if
+    if(allocated(s%seams)) then
+      do k = 1, size(s%seams)
+        if(allocated(s%seams(k)%idx1)) deallocate(s%seams(k)%idx1)
+        if(allocated(s%seams(k)%idx2)) deallocate(s%seams(k)%idx2)
+        if(allocated(s%seams(k)%b_row1)) deallocate(s%seams(k)%b_row1)
+        if(allocated(s%seams(k)%b_row2)) deallocate(s%seams(k)%b_row2)
+        if(allocated(s%seams(k)%sqrt_w)) deallocate(s%seams(k)%sqrt_w)
+      end do
+      deallocate(s%seams)
+    end if
+    s%genus = 2; s%npants = 0; s%ncuffs = 0; s%ncharts = 0; s%nseams = 0
+    s%n1 = 0; s%n2 = 0; s%sympldim = 0; s%LL = zero
+  end subroutine deallocate_surface_t
+
+  subroutine deallocate_multi_grid()
+    ! Release plotting grids allocated for multi-chart surfaces.
+    integer :: k
+    if(allocated(multi_grid)) then
+      do k = 1, size(multi_grid)
+        if(allocated(multi_grid(k)%igrid)) deallocate(multi_grid(k)%igrid)
+        if(allocated(multi_grid(k)%rgrid)) deallocate(multi_grid(k)%rgrid)
+        if(allocated(multi_grid(k)%tgrid)) deallocate(multi_grid(k)%tgrid)
+        if(allocated(multi_grid(k)%zgrid)) deallocate(multi_grid(k)%zgrid)
+      end do
+      deallocate(multi_grid)
+    end if
+    multi_grid_ready = .false.
+  end subroutine deallocate_multi_grid
+
+  subroutine validate_and_build_topology(g, ell_in, tw_in, pants_in, s)
+    ! Validate Fenchel-Nielsen graph topology: degree-3 pants connectivity and BFS connectedness.
+    integer, intent(in) :: g
+    real(WP), dimension(:), intent(in) :: ell_in, tw_in
+    integer, dimension(:,:), intent(in) :: pants_in
+    type(surface_t), intent(inout) :: s
+
+    integer :: P, C, p_idx, slot_idx, cuff_id, q_head, q_tail, cur_p, nxt_p, j
+    integer, dimension(:), allocatable :: cuff_cnt, queue
+    logical, dimension(:), allocatable :: visited
+
+    P = 2 * g - 2
+    C = 3 * g - 3
+    if(size(ell_in) < C .or. size(tw_in) < C .or. &
+       size(pants_in, 1) < 3 .or. size(pants_in, 2) < P) then
+      call fatal_error('Error in surface::init_general: Input array sizes smaller than required for genus.')
+    end if
+    if(any(ell_in(1:C) <= zero)) then
+      call fatal_error('Error in surface::init_general: All cuff lengths ell(1:3g-3) must be > 0.')
+    end if
+
+    s%genus = g
+    s%npants = P
+    s%ncuffs = C
+    allocate(s%pants(P), s%cuffs(C), cuff_cnt(C))
+    cuff_cnt = 0
+
+    do cuff_id = 1, C
+      s%cuffs(cuff_id)%length = ell_in(cuff_id)
+      s%cuffs(cuff_id)%twist = tw_in(cuff_id)
+      s%cuffs(cuff_id)%is_paired_axis = .false.
+    end do
+
+    do p_idx = 1, P
+      do slot_idx = 1, 3
+        cuff_id = pants_in(slot_idx, p_idx)
+        if(cuff_id < 1 .or. cuff_id > C) then
+          deallocate(cuff_cnt)
+          call fatal_error('Error in surface::init_general: Cuff index in pants(:,:) out of range 1..3g-3.')
+        end if
+        s%pants(p_idx)%cuffs(slot_idx) = cuff_id
+        cuff_cnt(cuff_id) = cuff_cnt(cuff_id) + 1
+        if(cuff_cnt(cuff_id) > 2) then
+          deallocate(cuff_cnt)
+          call fatal_error('Error in surface::init_general: Each cuff must appear exactly twice in pants(:,:).')
+        end if
+        s%cuffs(cuff_id)%pants_id(cuff_cnt(cuff_id)) = p_idx
+        s%cuffs(cuff_id)%slot_id(cuff_cnt(cuff_id)) = slot_idx
+      end do
+    end do
+
+    if(any(cuff_cnt(1:C) /= 2)) then
+      deallocate(cuff_cnt)
+      call fatal_error('Error in surface::init_general: Each cuff must appear exactly twice in pants(:,:).')
+    end if
+    deallocate(cuff_cnt)
+
+    ! Breadth-first search over pants 1..P to verify connected surface
+    allocate(visited(P), queue(P))
+    visited = .false.
+    visited(1) = .true.
+    queue(1) = 1
+    q_head = 1
+    q_tail = 1
+    do while(q_head <= q_tail)
+      cur_p = queue(q_head)
+      q_head = q_head + 1
+      do slot_idx = 1, 3
+        cuff_id = s%pants(cur_p)%cuffs(slot_idx)
+        do j = 1, 2
+          nxt_p = s%cuffs(cuff_id)%pants_id(j)
+          if(.not. visited(nxt_p)) then
+            visited(nxt_p) = .true.
+            q_tail = q_tail + 1
+            queue(q_tail) = nxt_p
+          end if
+        end do
+      end do
+    end do
+
+    if(q_tail /= P) then
+      deallocate(visited, queue)
+      call fatal_error('Error in surface::init_general: Pants decomposition graph is disconnected.')
+    end if
+    deallocate(visited, queue)
+  end subroutine validate_and_build_topology
+
+  subroutine arc_on_semicircle(x0, r0, z_start, z_end, s, z_out, n_rect, t_rect)
+    ! Evaluate point, outward Euclidean-scaled normal (y*n_hyp), and unit-speed tangent at arc length s.
+    use util, only : angle
+    real(WP), intent(in) :: x0, r0, s
+    complex(WP), intent(in) :: z_start, z_end
+    complex(WP), intent(out) :: z_out
+    real(WP), dimension(2), intent(out) :: n_rect, t_rect
+    real(WP) :: th_s, th_e, dir_sign, th, y, tx, ty
+
+    th_s = angle(z_start - x0)
+    th_e = angle(z_end - x0)
+    dir_sign = merge(one, -one, th_e > th_s)
+    th = two * atan(exp(dir_sign * s) * tan(half * th_s))
+    if(th < zero) th = th + pi
+    z_out = x0 + r0 * cmplx(cos(th), sin(th), wp)
+    y = aimag(z_out)
+    tx = dir_sign * (-sin(th)) * y
+    ty = dir_sign * cos(th) * y
+    t_rect = [tx, ty]
+    n_rect = [ty, -tx]
+  end subroutine arc_on_semicircle
+
+  subroutine reflect_unit_circle(z1, n1_in, t1_in, flip_tan, z2_out, n2_out, t2_out)
+    ! Exact pushforward under reflection w = 1/conjg(z) across the unit circle.
+    complex(WP), intent(in) :: z1
+    real(WP), dimension(2), intent(in) :: n1_in, t1_in
+    logical, intent(in) :: flip_tan
+    complex(WP), intent(out) :: z2_out
+    real(WP), dimension(2), intent(out) :: n2_out, t2_out
+    real(WP) :: x, y, r2, inv_r4, a, b
+
+    x = real(z1, wp)
+    y = aimag(z1)
+    r2 = x * x + y * y
+    inv_r4 = one / (r2 * r2)
+    z2_out = one / conjg(z1)
+    a = (y * y - x * x) * inv_r4
+    b = -two * x * y * inv_r4
+    n2_out = [a * n1_in(1) + b * n1_in(2), b * n1_in(1) - a * n1_in(2)]
+    t2_out = [a * t1_in(1) + b * t1_in(2), b * t1_in(1) - a * t1_in(2)]
+    if(flip_tan) t2_out = -t2_out
+  end subroutine reflect_unit_circle
+
+  subroutine eval_pants_slot(pg, local_slot, s, z_out, r_out, t_out, n_rt, t_rt)
+    ! Evaluate point and outward normal / positively oriented tangent in (r,t) Fermi coords on a pants cuff slot.
+    use fermi, only : rect2fermi, vect2fermi
+    type(pants_geom_t), intent(in) :: pg
+    integer, intent(in) :: local_slot
+    real(WP), intent(in) :: s
+    complex(WP), intent(out) :: z_out
+    real(WP), intent(out) :: r_out, t_out
+    real(WP), dimension(2), intent(out) :: n_rt, t_rt
+    real(WP) :: L, n_rect(2), t_rect(2), n_mid(2), t_mid(2)
+    complex(WP) :: z_mid
+
+    L = pg%L_abc(local_slot)
+    select case(local_slot)
+      case(1)
+        t_out = half * L - s
+        r_out = zero
+        z_out = iu * exp(t_out)
+        n_rt = [-one, zero]
+        t_rt = [zero, -one]
+      case(2)
+        if(s <= half * L) then
+          call arc_on_semicircle(pg%centres(2), pg%radii(2), pg%corners(2), pg%corners(3), &
+            s, z_out, n_rect, t_rect)
+        else
+          call arc_on_semicircle(pg%centres(2), pg%radii(2), pg%corners(2), pg%corners(3), &
+            max(zero, L - s), z_mid, n_mid, t_mid)
+          call reflect_unit_circle(z_mid, n_mid, t_mid, .true., z_out, n_rect, t_rect)
+        end if
+        call rect2fermi(z_out, r_out, t_out)
+        n_rt = vect2fermi(z_out, n_rect)
+        t_rt = vect2fermi(z_out, t_rect)
+      case(3)
+        if(s <= half * L) then
+          call arc_on_semicircle(pg%centres(4), pg%radii(4), pg%corners(4), pg%corners(5), &
+            s, z_out, n_rect, t_rect)
+        else
+          call arc_on_semicircle(pg%centres(4), pg%radii(4), pg%corners(4), pg%corners(5), &
+            max(zero, L - s), z_mid, n_mid, t_mid)
+          call reflect_unit_circle(z_mid, n_mid, t_mid, .true., z_out, n_rect, t_rect)
+        end if
+        call rect2fermi(z_out, r_out, t_out)
+        n_rt = vect2fermi(z_out, n_rect)
+        t_rt = vect2fermi(z_out, t_rect)
+      case default
+        call fatal_error('Error in eval_pants_slot: Invalid local slot index.')
+    end select
+  end subroutine eval_pants_slot
+
+  subroutine init_general(genus_, ell_, twist_, pants_, n_, nb1_, nr_, rc_, &
+      rtol_, atol_, tans_, chart_mode_)
+    ! Initialize arbitrary genus >= 2 surface using derived-type multi-chart decomposition.
+    use util, only : sort, acosh, asinh, gauss_legendre
+    use fermi, only : rect2fermi, vect2fermi
+    integer, intent(in) :: genus_, n_, nb1_, nr_
+    real(WP), dimension(:), intent(in) :: ell_, twist_
+    integer, dimension(:,:), intent(in) :: pants_
+    real(WP), intent(in) :: rc_, rtol_, atol_
+    logical, intent(in) :: tans_
+    integer, intent(in), optional :: chart_mode_
+
+    integer :: mode, P, C, K, p_idx, j_max, j, cuff_id, seam_idx, ib, npts
+    integer :: p1, p2, s1_loc, s2_loc, c1, c2, irow, stride, col_cur, tot_pts
+    integer :: nall, nr_c, m, iovar, nb_tot
+    integer, dimension(:), allocatable :: b_ptr, ch_pt_pos, ch_row_pos
+    real(WP) :: L_A, L_B, L_C, short_len, s_val, s2_val, tau_c, L_cuff
+    real(WP) :: r1, t1_v, r2, t2_v, n_rt1(2), t_rt1(2), n_rt2(2), t_rt2(2)
+    real(WP) :: n_rect1(2), t_rect1(2), n_rect2(2), t_rect2(2), rc_max, LL_k
+    real(WP) :: brk3(3), empty_brk(1)
+    complex(WP) :: z1, z2, oct_c(8)
+    real(WP), dimension(:), allocatable :: s_arr, w_arr, xg, wg, r_all, theta_b
+    character(len=200) :: iomsg_buf
+
+    if(genus_ < 2 .or. genus_ > MAX_GENUS) then
+      call fatal_error('Error in surface::init_general: genus must be in 2..MAX_GENUS.')
+    end if
+    if(n_ < 0 .or. nb1_ < 2 .or. nr_ < 2) then
+      call fatal_error('Error in surface::init_general: Invalid N (< 0), nb1 (< 2), or nr (< 2).')
+    end if
+    if(rtol_ <= zero .or. atol_ < zero) then
+      call fatal_error('Error in surface::init_general: rtol must be > 0 and atol >= 0.')
+    end if
+    mode = 1
+    if(present(chart_mode_)) mode = chart_mode_
+    if(mode == 0) mode = 1
+    if(mode /= 1) then
+      call fatal_error('Error in surface::init_general: Unsupported chart_mode (Option A chart_mode=1 is active).')
+    end if
+    if(nb1_ <= n_) then
+      write(error_unit, '(A,I0,A,I0,A)') 'Warning in surface::init_general: nb1 (', nb1_, &
+        ') <= N (', n_, ') may under-resolve Fourier modes along cuff boundaries and yield spurious small singular values.'
+    end if
+
+    is_legacy_mode = .false.
+    call deallocate_surface_t(surf)
+    call deallocate_multi_grid()
+    call deallocate_legacy_arrays()
+
+    N = n_
+    nb1 = nb1_
+    nr = nr_
+    rc = rc_
+    rtol = rtol_
+    atol = atol_
+    tans = tans_
+    nsec = 1
+
+    call validate_and_build_topology(genus_, ell_, twist_, pants_, surf)
+    P = surf%npants
+    C = surf%ncuffs
+    K = P
+    surf%ncharts = K
+    allocate(surf%charts(K))
+
+    short_len = inf
+    col_cur = 1
+    do p_idx = 1, P
+      L_A = maxval(ell_(surf%pants(p_idx)%cuffs(1:3)))
+      j_max = maxloc(ell_(surf%pants(p_idx)%cuffs(1:3)), dim=1)
+      surf%pants(p_idx)%perm(1) = j_max
+      surf%pants(p_idx)%perm(2) = mod(j_max, 3) + 1
+      surf%pants(p_idx)%perm(3) = mod(j_max + 1, 3) + 1
+      do j = 1, 3
+        surf%pants(p_idx)%inv_perm(surf%pants(p_idx)%perm(j)) = j
+        cuff_id = surf%pants(p_idx)%cuffs(surf%pants(p_idx)%perm(j))
+        surf%pants(p_idx)%L_abc(j) = ell_(cuff_id)
+      end do
+      L_A = surf%pants(p_idx)%L_abc(1)
+      L_B = surf%pants(p_idx)%L_abc(2)
+      L_C = surf%pants(p_idx)%L_abc(3)
+
+      surf%pants(p_idx)%c = acosh((cosh(L_B/two) + cosh(L_A/two)*cosh(L_C/two)) / &
+                                  (sinh(L_A/two)*sinh(L_C/two)))
+      surf%pants(p_idx)%a = asinh((sinh(surf%pants(p_idx)%c)/sinh(L_B/two)) * sinh(L_C/two))
+      surf%pants(p_idx)%b = asinh((sinh(surf%pants(p_idx)%c)/sinh(L_B/two)) * sinh(L_A/two))
+
+      call gethexagon(surf%pants(p_idx)%a, surf%pants(p_idx)%b, surf%pants(p_idx)%c, &
+        surf%pants(p_idx)%centres, surf%pants(p_idx)%corners, &
+        surf%pants(p_idx)%radii, surf%pants(p_idx)%sides)
+
+      surf%pants(p_idx)%chart_id = p_idx
+      surf%pants(p_idx)%is_left_half = .false.
+      short_len = min(short_len, half * L_B, half * L_C, surf%pants(p_idx)%b)
+
+      surf%charts(p_idx)%chart_id = p_idx
+      surf%charts(p_idx)%is_paired = .false.
+      surf%charts(p_idx)%pants_r = p_idx
+      surf%charts(p_idx)%ell_ref = L_A
+      surf%charts(p_idx)%tau_ref = zero
+      surf%charts(p_idx)%N_k = N
+      surf%charts(p_idx)%n2 = 2 * (2 * N + 1)
+      surf%charts(p_idx)%col_start = col_cur
+      surf%charts(p_idx)%col_end = col_cur + surf%charts(p_idx)%n2 - 1
+      col_cur = surf%charts(p_idx)%col_end + 1
+    end do
+    surf%n2 = col_cur - 1
+
+    open(89, file='hexagon.out', status='unknown', iostat=iovar, iomsg=iomsg_buf)
+    if(iovar /= 0) then
+      call fatal_error('Error in init_general: Cannot open hexagon.out: ' // trim(iomsg_buf))
+    end if
+    do p_idx = 1, P
+      do j = 1, 5
+        write(89, '(4G20.10)') surf%pants(p_idx)%centres(j), surf%pants(p_idx)%radii(j), &
+          surf%pants(p_idx)%corners(j + 1)
+      end do
+    end do
+    close(89)
+
+    open(99, file='domain.dat', status='unknown', iostat=iovar, iomsg=iomsg_buf)
+    if(iovar /= 0) then
+      call fatal_error('Error in init_general: Cannot open domain.dat: ' // trim(iomsg_buf))
+    end if
+    do p_idx = 1, P
+      oct_c(1) = surf%pants(p_idx)%corners(5)
+      oct_c(2) = surf%pants(p_idx)%corners(4)
+      oct_c(3) = surf%pants(p_idx)%corners(3)
+      oct_c(4) = one / conjg(surf%pants(p_idx)%corners(3))
+      oct_c(5) = one / conjg(surf%pants(p_idx)%corners(4))
+      oct_c(6) = one / conjg(surf%pants(p_idx)%corners(5))
+      oct_c(7) = one / conjg(surf%pants(p_idx)%corners(1))
+      oct_c(8) = surf%pants(p_idx)%corners(6)
+      do j = 1, 8
+        write(99, '(2G20.10)') oct_c(j)
+      end do
+    end do
+    close(99)
+
+    ! Pass 1: Build GL quadrature per seam and accumulate chart point counts
+    surf%nseams = P + C
+    allocate(surf%seams(surf%nseams))
+    stride = merge(3, 2, tans)
+    irow = 1
+    tot_pts = 0
+    empty_brk(1) = zero
+
+    do seam_idx = 1, surf%nseams
+      if(seam_idx <= P) then
+        p_idx = seam_idx
+        call build_gl_panels(surf%pants(p_idx)%b, empty_brk(1:0), nb1, short_len, s_arr, w_arr)
+        c1 = surf%pants(p_idx)%chart_id
+        c2 = c1
+      else
+        cuff_id = seam_idx - P
+        L_cuff = surf%cuffs(cuff_id)%length
+        tau_c = surf%cuffs(cuff_id)%twist
+        brk3 = [half * L_cuff, modulo(half * L_cuff - tau_c * L_cuff, L_cuff), &
+                modulo(-tau_c * L_cuff, L_cuff)]
+        call build_gl_panels(L_cuff, brk3, nb1, short_len, s_arr, w_arr)
+        p1 = surf%cuffs(cuff_id)%pants_id(1)
+        p2 = surf%cuffs(cuff_id)%pants_id(2)
+        c1 = surf%pants(p1)%chart_id
+        c2 = surf%pants(p2)%chart_id
+      end if
+
+      npts = size(s_arr)
+      surf%seams(seam_idx)%chart1 = c1
+      surf%seams(seam_idx)%chart2 = c2
+      surf%seams(seam_idx)%npts = npts
+      surf%seams(seam_idx)%a_row_start = irow
+      allocate(surf%seams(seam_idx)%idx1(npts), surf%seams(seam_idx)%idx2(npts), &
+               surf%seams(seam_idx)%b_row1(npts), surf%seams(seam_idx)%b_row2(npts), &
+               surf%seams(seam_idx)%sqrt_w(npts))
+      surf%seams(seam_idx)%sqrt_w = sqrt(w_arr)
+
+      surf%charts(c1)%nb_pts = surf%charts(c1)%nb_pts + npts
+      surf%charts(c1)%nb_rows = surf%charts(c1)%nb_rows + stride * npts
+      surf%charts(c2)%nb_pts = surf%charts(c2)%nb_pts + npts
+      surf%charts(c2)%nb_rows = surf%charts(c2)%nb_rows + stride * npts
+      irow = irow + stride * npts
+      tot_pts = tot_pts + npts
+      deallocate(s_arr, w_arr)
+    end do
+
+    surf%n1 = irow - 1
+    surf%sympldim = 2 * tot_pts
+    if(surf%n1 < surf%n2) then
+      call fatal_error('Error in surface::init_general: Underdetermined system (n1 < n2); increase nb1 or decrease N.')
+    end if
+    do j = 1, K
+      if(surf%charts(j)%nb_rows < surf%charts(j)%n2) then
+        call fatal_error('Error in surface::init_general: Chart B_k has fewer rows than columns; increase nb1.')
+      end if
+      nall = surf%charts(j)%nb_pts
+      allocate(surf%charts(j)%zb(nall), surf%charts(j)%rb(nall), surf%charts(j)%tb(nall), &
+               surf%charts(j)%normals_rt(nall, 2), surf%charts(j)%tangents_rt(nall, 2))
+    end do
+
+    ! Pass 2: Populate chart boundary coordinates and normals/tangents
+    allocate(ch_pt_pos(K), ch_row_pos(K))
+    ch_pt_pos = 1
+    ch_row_pos = 1
+    nb_tot = 0
+
+    do seam_idx = 1, surf%nseams
+      if(seam_idx <= P) then
+        p_idx = seam_idx
+        call build_gl_panels(surf%pants(p_idx)%b, empty_brk(1:0), nb1, short_len, s_arr, w_arr)
+      else
+        cuff_id = seam_idx - P
+        L_cuff = surf%cuffs(cuff_id)%length
+        tau_c = surf%cuffs(cuff_id)%twist
+        brk3 = [half * L_cuff, modulo(half * L_cuff - tau_c * L_cuff, L_cuff), &
+                modulo(-tau_c * L_cuff, L_cuff)]
+        call build_gl_panels(L_cuff, brk3, nb1, short_len, s_arr, w_arr)
+        p1 = surf%cuffs(cuff_id)%pants_id(1)
+        p2 = surf%cuffs(cuff_id)%pants_id(2)
+        s1_loc = surf%pants(p1)%inv_perm(surf%cuffs(cuff_id)%slot_id(1))
+        s2_loc = surf%pants(p2)%inv_perm(surf%cuffs(cuff_id)%slot_id(2))
+      end if
+
+      c1 = surf%seams(seam_idx)%chart1
+      c2 = surf%seams(seam_idx)%chart2
+      npts = surf%seams(seam_idx)%npts
+
+      do ib = 1, npts
+        s_val = s_arr(ib)
+        if(seam_idx <= P) then
+          call arc_on_semicircle(surf%pants(p_idx)%centres(3), surf%pants(p_idx)%radii(3), &
+            surf%pants(p_idx)%corners(3), surf%pants(p_idx)%corners(4), s_val, z1, n_rect1, t_rect1)
+          call reflect_unit_circle(z1, n_rect1, t_rect1, .true., z2, n_rect2, t_rect2)
+          call rect2fermi(z1, r1, t1_v)
+          call rect2fermi(z2, r2, t2_v)
+          n_rt1 = vect2fermi(z1, n_rect1); t_rt1 = vect2fermi(z1, t_rect1)
+          n_rt2 = vect2fermi(z2, n_rect2); t_rt2 = vect2fermi(z2, t_rect2)
+        else
+          call eval_pants_slot(surf%pants(p1), s1_loc, s_val, z1, r1, t1_v, n_rt1, t_rt1)
+          s2_val = modulo(half * L_cuff - tau_c * L_cuff - s_val, L_cuff)
+          call eval_pants_slot(surf%pants(p2), s2_loc, s2_val, z2, r2, t2_v, n_rt2, t_rt2)
+        end if
+
+        surf%seams(seam_idx)%idx1(ib) = ch_pt_pos(c1)
+        surf%seams(seam_idx)%b_row1(ib) = ch_row_pos(c1)
+        surf%charts(c1)%zb(ch_pt_pos(c1)) = z1
+        surf%charts(c1)%rb(ch_pt_pos(c1)) = r1
+        surf%charts(c1)%tb(ch_pt_pos(c1)) = t1_v
+        surf%charts(c1)%normals_rt(ch_pt_pos(c1), :) = n_rt1
+        surf%charts(c1)%tangents_rt(ch_pt_pos(c1), :) = t_rt1
+        ch_pt_pos(c1) = ch_pt_pos(c1) + 1
+        ch_row_pos(c1) = ch_row_pos(c1) + stride
+
+        surf%seams(seam_idx)%idx2(ib) = ch_pt_pos(c2)
+        surf%seams(seam_idx)%b_row2(ib) = ch_row_pos(c2)
+        surf%charts(c2)%zb(ch_pt_pos(c2)) = z2
+        surf%charts(c2)%rb(ch_pt_pos(c2)) = r2
+        surf%charts(c2)%tb(ch_pt_pos(c2)) = t2_v
+        surf%charts(c2)%normals_rt(ch_pt_pos(c2), :) = n_rt2
+        surf%charts(c2)%tangents_rt(ch_pt_pos(c2), :) = t_rt2
+        ch_pt_pos(c2) = ch_pt_pos(c2) + 1
+        ch_row_pos(c2) = ch_row_pos(c2) + stride
+      end do
+      deallocate(s_arr, w_arr)
+    end do
+    deallocate(ch_pt_pos, ch_row_pos)
+
+    ! Pass 3: Build collar GL quadrature, sorted radial nodes, trig tables, and LL
+    allocate(xg(nr), wg(nr))
+    call gauss_legendre(nr, xg, wg)
+
+    surf%LL = inf
+    do j = 1, K
+      p_idx = surf%charts(j)%pants_r
+      rc_max = min(sinh(surf%pants(p_idx)%a), sinh(surf%pants(p_idx)%c))
+      if(rc < zero) then
+        surf%charts(j)%rc = rc_max
+      else
+        surf%charts(j)%rc = min(rc, rc_max)
+      end if
+      nr_c = nr
+      surf%charts(j)%nr_col = nr_c
+      allocate(surf%charts(j)%rp(nr_c), surf%charts(j)%wrp(nr_c))
+      surf%charts(j)%rp = half * surf%charts(j)%rc * (xg + one)
+      surf%charts(j)%wrp = half * surf%charts(j)%rc * wg
+
+      surf%charts(j)%r_min = min(zero, minval(surf%charts(j)%rb))
+      surf%charts(j)%r_max = max(surf%charts(j)%rc, maxval(surf%charts(j)%rb))
+
+      nall = surf%charts(j)%nb_pts + nr_c
+      allocate(r_all(nall), surf%charts(j)%rs_all(nall), surf%charts(j)%ix_all(nall))
+      r_all(1:surf%charts(j)%nb_pts) = surf%charts(j)%rb(1:surf%charts(j)%nb_pts)
+      r_all(surf%charts(j)%nb_pts+1:nall) = surf%charts(j)%rp(1:nr_c)
+      call sort(r_all, surf%charts(j)%rs_all, surf%charts(j)%ix_all)
+
+      allocate(theta_b(surf%charts(j)%nb_pts), surf%charts(j)%cos_b(surf%charts(j)%nb_pts, N), &
+               surf%charts(j)%sin_b(surf%charts(j)%nb_pts, N))
+      theta_b = twopi * surf%charts(j)%tb / surf%charts(j)%ell_ref
+      do m = 1, N
+        surf%charts(j)%cos_b(:, m) = roottwo * cos(real(m, wp) * theta_b)
+        surf%charts(j)%sin_b(:, m) = roottwo * sin(real(m, wp) * theta_b)
+      end do
+      deallocate(r_all, theta_b)
+
+      LL_k = min(surf%pants(p_idx)%L_abc(1), surf%pants(p_idx)%L_abc(2), surf%pants(p_idx)%L_abc(3), &
+                 surf%pants(p_idx)%a, two * surf%pants(p_idx)%b, surf%pants(p_idx)%c, &
+                 asinh(surf%charts(j)%rc))
+      surf%LL = min(surf%LL, LL_k)
+      nb_tot = nb_tot + surf%charts(j)%nb_pts
+    end do
+    deallocate(xg, wg)
+
+    ! Sync compatibility scalars used by tasks.f90 bounds and logging
+    n1 = surf%n1
+    n2 = surf%n2
+    nbc = surf%n1
+    LL = surf%LL
+    nsec = 1
+    sec_start = 1
+    sec_end = 0
+    sec_size = 0
+    sec_end(1) = n2
+    sec_size(1) = n2
+    nb = nb_tot
+
+    write(*,'(I8,A,I3,A,I3,A)') nb, ' boundary point-sides across ', K, ' charts (g = ', genus_, ')'
+    write(*,*) 'Minimal distance between non-adjacient sides estimates as: '
+    write(*,*) surf%LL
+  end subroutine init_general
+
+  subroutine assemble_multi_chart(lam, A_loc, RB_loc, w_in, sw_u, sw_dn)
+    ! Thread-safe multi-chart assembly: builds A_loc and block-diagonal RB_loc, or Green's trace vectors.
+    use basis, only : rfun_chart_modes
+    use linalg, only : qr_r
+    real(WP), intent(in) :: lam
+    real(WP), dimension(:,:), intent(out), optional :: A_loc, RB_loc
+    real(WP), dimension(:,:), intent(in), optional :: w_in
+    real(WP), dimension(:,:), intent(out), optional :: sw_u, sw_dn
+
+    type :: eval_buf_t
+      real(WP), dimension(:,:), allocatable :: f_b, dfn_b, dftan_b
+      real(WP), dimension(:,:), allocatable :: u_w, dn_w
+    end type eval_buf_t
+
+    type(eval_buf_t), dimension(:), allocatable :: ev
+    real(WP), dimension(:), allocatable :: p1, dp1, p2, dp2
+    real(WP), dimension(:,:), allocatable :: dfr_b, dft_b, B_k
+    integer :: k, m, ib, Nk, n2k, nbp, nrc, nall, c0, c1_idx, cs, ce
+    integer :: s, ar, stride, i1, i2, br1, br2, c_a, c_b, isig, pos, tot_pts
+    integer :: ierr_any, ierr_loc
+    real(WP) :: freq, sw
+
+    allocate(ev(surf%ncharts))
+    ierr_any = 0
+
+    if(present(A_loc)) then
+      A_loc = zero
+      RB_loc = zero
+    end if
+    isig = 0
+    if(present(w_in)) then
+      isig = size(w_in, 2)
+      sw_u = zero
+      sw_dn = zero
+    end if
+
+    do k = 1, surf%ncharts
+      Nk = surf%charts(k)%N_k
+      n2k = surf%charts(k)%n2
+      nbp = surf%charts(k)%nb_pts
+      nrc = surf%charts(k)%nr_col
+      nall = nbp + nrc
+      c0 = Nk + 1
+      c1_idx = 3 * Nk + 2
+
+      allocate(ev(k)%f_b(nbp, n2k), ev(k)%dfn_b(nbp, n2k))
+      allocate(dfr_b(nbp, n2k), dft_b(nbp, n2k))
+      if(tans .and. present(A_loc)) allocate(ev(k)%dftan_b(nbp, n2k))
+
+!$omp parallel do if(.not. omp_in_parallel()) default(shared) private(m,p1,dp1,p2,dp2,freq,ierr_loc) reduction(max:ierr_any) schedule(dynamic,1)
+      do m = 0, Nk
+        allocate(p1(nall), dp1(nall), p2(nall), dp2(nall))
+        call rfun_chart_modes(m, surf%charts(k)%ell_ref, lam, surf%charts(k)%r_min, &
+          surf%charts(k)%r_max, surf%charts(k)%rs_all, surf%charts(k)%ix_all, nbp, &
+          surf%charts(k)%wrp, rtol, atol, p1, dp1, p2, dp2, ierr_loc)
+        if(ierr_loc /= 0) then
+          ierr_any = max(ierr_any, ierr_loc)
+        else
+          if(m == 0) then
+            ev(k)%f_b(:, c0) = p1(1:nbp)
+            dfr_b(:, c0)     = dp1(1:nbp)
+            dft_b(:, c0)     = zero
+            ev(k)%f_b(:, c1_idx) = p2(1:nbp)
+            dfr_b(:, c1_idx)     = dp2(1:nbp)
+            dft_b(:, c1_idx)     = zero
+          else
+            freq = twopi * real(m, wp) / surf%charts(k)%ell_ref
+            ev(k)%f_b(:, c0+m)   = p1(1:nbp) * surf%charts(k)%cos_b(:, m)
+            dfr_b(:, c0+m)       = dp1(1:nbp) * surf%charts(k)%cos_b(:, m)
+            ev(k)%f_b(:, c0-m)   = p1(1:nbp) * surf%charts(k)%sin_b(:, m)
+            dfr_b(:, c0-m)       = dp1(1:nbp) * surf%charts(k)%sin_b(:, m)
+            dft_b(:, c0+m)       = -freq * ev(k)%f_b(:, c0-m)
+            dft_b(:, c0-m)       =  freq * ev(k)%f_b(:, c0+m)
+
+            ev(k)%f_b(:, c1_idx+m) = p2(1:nbp) * surf%charts(k)%cos_b(:, m)
+            dfr_b(:, c1_idx+m)     = dp2(1:nbp) * surf%charts(k)%cos_b(:, m)
+            ev(k)%f_b(:, c1_idx-m) = p2(1:nbp) * surf%charts(k)%sin_b(:, m)
+            dfr_b(:, c1_idx-m)     = dp2(1:nbp) * surf%charts(k)%sin_b(:, m)
+            dft_b(:, c1_idx+m)     = -freq * ev(k)%f_b(:, c1_idx-m)
+            dft_b(:, c1_idx-m)     =  freq * ev(k)%f_b(:, c1_idx+m)
+          end if
+        end if
+        deallocate(p1, dp1, p2, dp2)
+      end do
+!$omp end parallel do
+
+      if(ierr_any /= 0) then
+        deallocate(dfr_b, dft_b)
+        call fatal_error('Error in surface::assemble_multi_chart: Radial ODE integration failed.')
+      end if
+
+      do ib = 1, nbp
+        ev(k)%dfn_b(ib, :) = dfr_b(ib, :) * surf%charts(k)%normals_rt(ib, 1) + &
+                             dft_b(ib, :) * surf%charts(k)%normals_rt(ib, 2)
+        if(tans .and. present(A_loc)) then
+          ev(k)%dftan_b(ib, :) = dfr_b(ib, :) * surf%charts(k)%tangents_rt(ib, 1) + &
+                                 dft_b(ib, :) * surf%charts(k)%tangents_rt(ib, 2)
+        end if
+      end do
+      deallocate(dfr_b, dft_b)
+
+      if(present(w_in) .and. isig > 0) then
+        cs = surf%charts(k)%col_start
+        ce = surf%charts(k)%col_end
+        allocate(ev(k)%u_w(nbp, isig), ev(k)%dn_w(nbp, isig))
+        ev(k)%u_w  = matmul(ev(k)%f_b, w_in(cs:ce, 1:isig))
+        ev(k)%dn_w = matmul(ev(k)%dfn_b, w_in(cs:ce, 1:isig))
+      end if
+    end do
+
+    stride = merge(3, 2, tans)
+
+    if(present(A_loc)) then
+      do s = 1, surf%nseams
+        c_a = surf%seams(s)%chart1
+        c_b = surf%seams(s)%chart2
+        cs = surf%charts(c_a)%col_start
+        ce = surf%charts(c_a)%col_end
+        do ib = 1, surf%seams(s)%npts
+          ar = surf%seams(s)%a_row_start + stride * (ib - 1)
+          i1 = surf%seams(s)%idx1(ib)
+          i2 = surf%seams(s)%idx2(ib)
+          sw = surf%seams(s)%sqrt_w(ib)
+          A_loc(ar,   cs:ce) = A_loc(ar,   cs:ce) + ev(c_a)%f_b(i1, :)   * sw
+          A_loc(ar+1, cs:ce) = A_loc(ar+1, cs:ce) + ev(c_a)%dfn_b(i1, :) * sw
+          if(tans) A_loc(ar+2, cs:ce) = A_loc(ar+2, cs:ce) + ev(c_a)%dftan_b(i1, :) * sw
+        end do
+        cs = surf%charts(c_b)%col_start
+        ce = surf%charts(c_b)%col_end
+        do ib = 1, surf%seams(s)%npts
+          ar = surf%seams(s)%a_row_start + stride * (ib - 1)
+          i2 = surf%seams(s)%idx2(ib)
+          sw = surf%seams(s)%sqrt_w(ib)
+          A_loc(ar,   cs:ce) = A_loc(ar,   cs:ce) - ev(c_b)%f_b(i2, :)   * sw
+          A_loc(ar+1, cs:ce) = A_loc(ar+1, cs:ce) + ev(c_b)%dfn_b(i2, :) * sw
+          if(tans) A_loc(ar+2, cs:ce) = A_loc(ar+2, cs:ce) + ev(c_b)%dftan_b(i2, :) * sw
+        end do
+      end do
+
+      do k = 1, surf%ncharts
+        allocate(B_k(surf%charts(k)%nb_rows, surf%charts(k)%n2))
+        B_k = zero
+        do s = 1, surf%nseams
+          if(surf%seams(s)%chart1 == k) then
+            do ib = 1, surf%seams(s)%npts
+              i1 = surf%seams(s)%idx1(ib)
+              br1 = surf%seams(s)%b_row1(ib)
+              sw = surf%seams(s)%sqrt_w(ib)
+              B_k(br1,   :) = ev(k)%f_b(i1, :)   * sw
+              B_k(br1+1, :) = ev(k)%dfn_b(i1, :) * sw
+              if(tans) B_k(br1+2, :) = ev(k)%dftan_b(i1, :) * sw
+            end do
+          end if
+          if(surf%seams(s)%chart2 == k) then
+            do ib = 1, surf%seams(s)%npts
+              i2 = surf%seams(s)%idx2(ib)
+              br2 = surf%seams(s)%b_row2(ib)
+              sw = surf%seams(s)%sqrt_w(ib)
+              B_k(br2,   :) = ev(k)%f_b(i2, :)   * sw
+              B_k(br2+1, :) = ev(k)%dfn_b(i2, :) * sw
+              if(tans) B_k(br2+2, :) = ev(k)%dftan_b(i2, :) * sw
+            end do
+          end if
+        end do
+        cs = surf%charts(k)%col_start
+        ce = surf%charts(k)%col_end
+        call qr_r(B_k, RB_loc(cs:ce, cs:ce))
+        deallocate(B_k)
+      end do
+    end if
+
+    if(present(w_in) .and. isig > 0) then
+      tot_pts = surf%sympldim / 2
+      pos = 0
+      do s = 1, surf%nseams
+        c_a = surf%seams(s)%chart1
+        c_b = surf%seams(s)%chart2
+        do ib = 1, surf%seams(s)%npts
+          pos = pos + 1
+          i1 = surf%seams(s)%idx1(ib)
+          i2 = surf%seams(s)%idx2(ib)
+          sw = surf%seams(s)%sqrt_w(ib)
+          sw_u(pos, 1:isig)            = ev(c_a)%u_w(i1, 1:isig)  * sw
+          sw_dn(pos, 1:isig)           = ev(c_a)%dn_w(i1, 1:isig) * sw
+          sw_u(tot_pts + pos, 1:isig)  = ev(c_b)%u_w(i2, 1:isig)  * sw
+          sw_dn(tot_pts + pos, 1:isig) = ev(c_b)%dn_w(i2, 1:isig) * sw
+        end do
+      end do
+    end if
+
+    do k = 1, surf%ncharts
+      if(allocated(ev(k)%f_b)) deallocate(ev(k)%f_b)
+      if(allocated(ev(k)%dfn_b)) deallocate(ev(k)%dfn_b)
+      if(allocated(ev(k)%dftan_b)) deallocate(ev(k)%dftan_b)
+      if(allocated(ev(k)%u_w)) deallocate(ev(k)%u_w)
+      if(allocated(ev(k)%dn_w)) deallocate(ev(k)%dn_w)
+    end do
+    deallocate(ev)
+  end subroutine assemble_multi_chart
+
+  subroutine getrelsingval_multi(lam, sig)
+    ! Compute smallest singular values for multi-chart surface using block-diagonal RB pre-compression.
+    use linalg, only : subspace_svd_rb
+    real(WP), intent(in) :: lam
+    real(WP), dimension(:), intent(out) :: sig
+    real(WP), dimension(:,:), allocatable :: A_loc, RB_loc
+    real(WP), dimension(:), allocatable :: sigs
+    integer :: ns
+
+    ns = min(size(sig), surf%n1, surf%n2)
+    sig = -one
+    allocate(A_loc(surf%n1, surf%n2), RB_loc(surf%n2, surf%n2), sigs(ns))
+    call assemble_multi_chart(lam, A_loc=A_loc, RB_loc=RB_loc)
+    call subspace_svd_rb(A_loc, RB_loc, sigs, ns)
+    sig(1:ns) = sigs(1:ns)
+    deallocate(A_loc, RB_loc, sigs)
+  end subroutine getrelsingval_multi
+
+  subroutine solve_multi_modes(lam, nsig_in, s_out, w_out, A_out)
+    ! Solve smallest nsig_in singular values and right-singular coefficient vectors on multi-chart surface.
+    use linalg, only : subspace_svd_rb, rlinsolve
+    real(WP), intent(in) :: lam
+    integer, intent(in) :: nsig_in
+    real(WP), dimension(:), intent(out) :: s_out
+    real(WP), dimension(:,:), intent(out) :: w_out
+    real(WP), dimension(:,:), intent(out), optional :: A_out
+
+    real(WP), dimension(:,:), allocatable :: A_loc, RB_loc, v_loc, R_loc
+    integer :: j
+
+    allocate(A_loc(surf%n1, surf%n2), RB_loc(surf%n2, surf%n2), &
+             v_loc(surf%n2, nsig_in), R_loc(surf%n2, surf%n2))
+    call assemble_multi_chart(lam, A_loc=A_loc, RB_loc=RB_loc)
+    call subspace_svd_rb(A_loc, RB_loc, s_out(1:nsig_in), nsig_in, v_loc, R_loc)
+    do j = 1, nsig_in
+      call rlinsolve(R_loc, v_loc(:, j), w_out(1:surf%n2, j))
+    end do
+    if(present(A_out)) A_out = A_loc
+    deallocate(A_loc, RB_loc, v_loc, R_loc)
+  end subroutine solve_multi_modes
+
+  subroutine compute_orthonormal_modes_multi(lam, sig0_in, nsig_in, isig_out, w_out, caller_name)
+    ! Shared Green's formula L^2(Sigma) normalization and degenerate-subspace orthonormalization.
+    use linalg, only : rsvddcmp
+    real(WP), intent(in) :: lam, sig0_in
+    integer, intent(in) :: nsig_in
+    integer, intent(out) :: isig_out
+    real(WP), dimension(:,:), intent(out) :: w_out
+    character(len=*), intent(in) :: caller_name
+
+    real(WP), dimension(:), allocatable :: s, esigs
+    real(WP), dimension(:,:), allocatable :: sw1_u, sw1_dn, sw2_u, sw2_dn, minner, esv, tildew
+    real(WP) :: deltalam, symplform, normconst
+    integer :: j, i, ns
+
+    ns = min(surf%n1, surf%n2)
+    if(nsig_in < 1 .or. nsig_in > ns) then
+      call fatal_error('Error in ' // trim(caller_name) // ': nsig out of valid range.')
+    end if
+
+    allocate(s(nsig_in))
+    call solve_multi_modes(lam, nsig_in, s, w_out)
+    isig_out = 0
+    do j = 1, nsig_in
+      if(s(j) < sig0_in) isig_out = isig_out + 1
+    end do
+    if(isig_out == 0) then
+      write(error_unit, '(A,A,A,G14.6,A,G14.6,A)') &
+        'Warning in ', trim(caller_name), ': No singular value below sig0 at lam = ', &
+        lam, ' (s(1) = ', s(1), ').'
+      deallocate(s)
+      return
+    end if
+
+    deltalam = 1000.0_wp * max(one, abs(lam)) * sqrt(eps)
+    allocate(sw1_u(surf%sympldim, isig_out), sw1_dn(surf%sympldim, isig_out), &
+             sw2_u(surf%sympldim, isig_out), sw2_dn(surf%sympldim, isig_out))
+    call assemble_multi_chart(lam, w_in=w_out(:, 1:isig_out), sw_u=sw1_u, sw_dn=sw1_dn)
+    call assemble_multi_chart(lam + deltalam, w_in=w_out(:, 1:isig_out), sw_u=sw2_u, sw_dn=sw2_dn)
+    sw2_u = (sw2_u - sw1_u) / deltalam
+    sw2_dn = (sw2_dn - sw1_dn) / deltalam
+
+    do j = 1, isig_out
+      symplform = -dot_product(sw1_u(:, j), sw2_dn(:, j)) + dot_product(sw1_dn(:, j), sw2_u(:, j))
+      if(abs(symplform) <= beta / eps) then
+        deallocate(s, sw1_u, sw1_dn, sw2_u, sw2_dn)
+        call fatal_error('Error in ' // trim(caller_name) // ': Symplectic norm is zero.')
+      end if
+      normconst = sqrt(abs(symplform))
+      w_out(:, j) = w_out(:, j) / normconst
+      if(isig_out > 1) then
+        sw1_u(:, j) = sw1_u(:, j) / normconst
+        sw1_dn(:, j) = sw1_dn(:, j) / normconst
+        sw2_u(:, j) = sw2_u(:, j) / normconst
+        sw2_dn(:, j) = sw2_dn(:, j) / normconst
+      end if
+    end do
+
+    if(isig_out > 1) then
+      allocate(minner(isig_out, isig_out), esv(isig_out, isig_out), esigs(isig_out), tildew(surf%n2, isig_out))
+      do i = 1, isig_out
+        minner(i, i) = one
+        do j = i + 1, isig_out
+          symplform = -dot_product(sw1_u(:, i), sw2_dn(:, j)) + dot_product(sw1_dn(:, i), sw2_u(:, j))
+          minner(i, j) = symplform
+          minner(j, i) = symplform
+        end do
+      end do
+      call rsvddcmp(minner, esigs, esv)
+      do i = 1, isig_out
+        tildew(:, i) = zero
+        do j = 1, isig_out
+          tildew(:, i) = tildew(:, i) + esv(j, i) * w_out(:, j)
+        end do
+        if(esigs(i) <= zero) then
+          deallocate(s, sw1_u, sw1_dn, sw2_u, sw2_dn, minner, esv, esigs, tildew)
+          call fatal_error('Error in ' // trim(caller_name) // ': Non-positive overlap singular value.')
+        end if
+        w_out(:, i) = tildew(:, i) / sqrt(esigs(i))
+      end do
+      deallocate(minner, esv, esigs, tildew)
+    end if
+
+    deallocate(s, sw1_u, sw1_dn, sw2_u, sw2_dn)
+  end subroutine compute_orthonormal_modes_multi
+
+  subroutine writeevec_multi(lam, sig0_in, nsig_in, nouf)
+    ! Write L^2-orthonormal multi-chart eigenfunction coefficients to file channel nouf.
+    real(WP), intent(in) :: lam, sig0_in
+    integer, intent(in) :: nsig_in, nouf
+    real(WP), dimension(:,:), allocatable :: w
+    character(len=12) :: muoto
+    integer :: isig, k, j, Nk, c0, c1_idx, im, m_val, parity
+
+    allocate(w(surf%n2, nsig_in))
+    call compute_orthonormal_modes_multi(lam, sig0_in, nsig_in, isig, w, 'writeevec_multi')
+
+    inquire(nouf, form=muoto)
+    if(muoto == 'FORMATTED') then
+      do k = 1, surf%ncharts
+        Nk = surf%charts(k)%N_k
+        c0 = Nk + 1
+        c1_idx = 3 * Nk + 2
+        do im = 1, surf%charts(k)%n2
+          if(im <= 2 * Nk + 1) then
+            m_val = im - c0
+            parity = 0
+          else
+            m_val = im - c1_idx
+            parity = 1
+          end if
+          write(nouf, '(I4,I5,I3)', advance='no') k, m_val, parity
+          do j = 1, isig
+            write(nouf, '(G20.10)', advance='no') w(surf%charts(k)%col_start + im - 1, j)
+          end do
+          write(nouf, *)
+        end do
+      end do
+    else
+      write(nouf) surf%n2
+      do j = 1, isig
+        write(nouf) w(:, j)
+      end do
+    end if
+    deallocate(w)
+  end subroutine writeevec_multi
+
+  subroutine compute_error_multi(lam, nsig_in, err_out)
+    ! Compute a posteriori eigenvalue error bounds on multi-chart surface.
+    use linalg, only : norm
+    real(WP), intent(in) :: lam
+    integer, intent(in) :: nsig_in
+    real(WP), dimension(:), intent(out) :: err_out
+
+    real(WP), dimension(:,:), allocatable :: A_loc, w
+    real(WP), dimension(:), allocatable :: s
+    integer :: ns, j
+
+    ns = min(surf%n1, surf%n2)
+    if(nsig_in < 1 .or. nsig_in > ns .or. size(err_out) < nsig_in) then
+      call fatal_error('Error in compute_error_multi: nsig out of valid range.')
+    end if
+    allocate(A_loc(surf%n1, surf%n2), w(surf%n2, nsig_in), s(nsig_in))
+    call solve_multi_modes(lam, nsig_in, s, w, A_out=A_loc)
+    do j = 1, nsig_in
+      err_out(j) = 5.0_wp * (33.0_wp / (surf%LL**2) + 6.0_wp / surf%LL + one) * &
+                   norm(matmul(A_loc, w(:, j))) / norm(w(:, j))
+    end do
+    deallocate(A_loc, w, s)
+  end subroutine compute_error_multi
+
+  subroutine setgrid_multi(dl_in)
+    ! Build side-by-side upper-half-plane Euclidean grids for all charts in multi-chart mode.
+    use fermi, only : rect2fermi
+    real(WP), intent(in) :: dl_in
+    integer :: k, p_idx, i, j, ix
+    real(WP) :: x1, x2, y1, y2, x, y, r_val, t_val, x_offset
+    complex(WP) :: z, z2, oct_c(8)
+    logical :: inside(2)
+
+    call deallocate_multi_grid()
+    allocate(multi_grid(surf%ncharts))
+    x_offset = zero
+
+    do k = 1, surf%ncharts
+      p_idx = surf%charts(k)%pants_r
+      oct_c(1) = surf%pants(p_idx)%corners(5)
+      oct_c(2) = surf%pants(p_idx)%corners(4)
+      oct_c(3) = surf%pants(p_idx)%corners(3)
+      oct_c(4) = one / conjg(surf%pants(p_idx)%corners(3))
+      oct_c(5) = one / conjg(surf%pants(p_idx)%corners(4))
+      oct_c(6) = one / conjg(surf%pants(p_idx)%corners(5))
+      oct_c(7) = one / conjg(surf%pants(p_idx)%corners(1))
+      oct_c(8) = surf%pants(p_idx)%corners(6)
+
+      x1 = zero
+      x2 = maxval(real(oct_c))
+      y1 = minval(aimag(oct_c))
+      y2 = maxval(aimag(oct_c))
+
+      y = y1
+      multi_grid(k)%ngrid = 0
+      do while(y <= y2)
+        x = x1 + half * dl_in
+        do while(x <= x2)
+          multi_grid(k)%ngrid = multi_grid(k)%ngrid + 1
+          x = x + dl_in
+        end do
+        y = y + dl_in
+      end do
+
+      allocate(multi_grid(k)%zgrid(multi_grid(k)%ngrid), &
+               multi_grid(k)%igrid(multi_grid(k)%ngrid), &
+               multi_grid(k)%rgrid(multi_grid(k)%ngrid), &
+               multi_grid(k)%tgrid(multi_grid(k)%ngrid))
+      multi_grid(k)%igrid = 0
+      j = 0
+      multi_grid(k)%nin = 0
+      y = y1
+      do while(y <= y2)
+        x = x1 + half * dl_in
+        do while(x <= x2)
+          j = j + 1
+          z = x + iu * y
+          multi_grid(k)%zgrid(j) = z + x_offset
+          inside = .true.
+          z2 = z
+          do i = 1, 2
+            if(abs(z2 - surf%pants(p_idx)%centres(1)) <= surf%pants(p_idx)%radii(1)) inside(i) = .false.
+            if(abs(z2 - surf%pants(p_idx)%centres(2)) <= surf%pants(p_idx)%radii(2)) inside(i) = .false.
+            if(abs(z2 - surf%pants(p_idx)%centres(3)) <= surf%pants(p_idx)%radii(3)) inside(i) = .false.
+            if(abs(z2 - surf%pants(p_idx)%centres(4)) <= surf%pants(p_idx)%radii(4)) inside(i) = .false.
+            if(abs(z2 - surf%pants(p_idx)%centres(5)) >= surf%pants(p_idx)%radii(5)) inside(i) = .false.
+            z2 = one / conjg(z2)
+          end do
+          if(inside(1) .or. inside(2)) then
+            multi_grid(k)%nin = multi_grid(k)%nin + 1
+            ix = multi_grid(k)%nin
+            multi_grid(k)%igrid(j) = ix
+            call rect2fermi(z, r_val, t_val)
+            multi_grid(k)%rgrid(ix) = r_val
+            multi_grid(k)%tgrid(ix) = t_val
+          end if
+          x = x + dl_in
+        end do
+        y = y + dl_in
+      end do
+      x_offset = x_offset + x2 + one
+    end do
+    multi_grid_ready = .true.
+  end subroutine setgrid_multi
+
+  subroutine plot_multi(lam, nsig_in, nouf, dl_, sig0_in)
+    ! Evaluate orthonormalized multi-chart eigenfunctions on rectangular plotting grids.
+    use basis, only : rfun_chart_modes
+    use util, only : sort
+    real(WP), intent(in) :: lam, dl_, sig0_in
+    integer, intent(in) :: nsig_in, nouf
+
+    real(WP), dimension(:,:), allocatable :: w, f_g, eigf
+    real(WP), dimension(:), allocatable :: r_raw, rs_g, theta_g, p1, dp1, p2, dp2, cm, sm
+    integer, dimension(:), allocatable :: ix_g
+    integer :: isig, k, m, i, j, Nk, n2k, nin_k, nrc, nall, c0, c1_idx, cs, ce, ierr_loc
+    real(WP) :: r_min_eff, r_max_eff
+
+    dl = dl_
+    allocate(w(surf%n2, nsig_in))
+    call compute_orthonormal_modes_multi(lam, sig0_in, nsig_in, isig, w, 'plot_multi')
+    if(.not. multi_grid_ready) call setgrid_multi(dl_)
+
+    do k = 1, surf%ncharts
+      nin_k = multi_grid(k)%nin
+      Nk = surf%charts(k)%N_k
+      n2k = surf%charts(k)%n2
+      nrc = surf%charts(k)%nr_col
+      cs = surf%charts(k)%col_start
+      ce = surf%charts(k)%col_end
+
+      if(nin_k > 0 .and. isig > 0) then
+        nall = nin_k + nrc
+        allocate(r_raw(nall), rs_g(nall), ix_g(nall), theta_g(nin_k))
+        allocate(p1(nall), dp1(nall), p2(nall), dp2(nall), cm(nin_k), sm(nin_k))
+        allocate(f_g(nin_k, n2k), eigf(nin_k, isig))
+        r_raw(1:nin_k) = multi_grid(k)%rgrid(1:nin_k)
+        r_raw(nin_k+1:nall) = surf%charts(k)%rp(1:nrc)
+        call sort(r_raw, rs_g, ix_g)
+        theta_g = twopi * multi_grid(k)%tgrid(1:nin_k) / surf%charts(k)%ell_ref
+        r_min_eff = min(surf%charts(k)%r_min, rs_g(1))
+        r_max_eff = max(surf%charts(k)%r_max, rs_g(nall))
+
+        c0 = Nk + 1
+        c1_idx = 3 * Nk + 2
+        do m = 0, Nk
+          call rfun_chart_modes(m, surf%charts(k)%ell_ref, lam, r_min_eff, r_max_eff, &
+            rs_g, ix_g, nin_k, surf%charts(k)%wrp, rtol, atol, p1, dp1, p2, dp2, ierr_loc)
+          if(ierr_loc /= 0) then
+            call fatal_error('Error in plot_multi: Radial ODE integration failed.')
+          end if
+          if(m == 0) then
+            f_g(:, c0) = p1(1:nin_k)
+            f_g(:, c1_idx) = p2(1:nin_k)
+          else
+            cm = roottwo * cos(real(m, wp) * theta_g)
+            sm = roottwo * sin(real(m, wp) * theta_g)
+            f_g(:, c0+m)     = p1(1:nin_k) * cm
+            f_g(:, c0-m)     = p1(1:nin_k) * sm
+            f_g(:, c1_idx+m) = p2(1:nin_k) * cm
+            f_g(:, c1_idx-m) = p2(1:nin_k) * sm
+          end if
+        end do
+        eigf = matmul(f_g, w(cs:ce, 1:isig))
+        deallocate(r_raw, rs_g, ix_g, theta_g, p1, dp1, p2, dp2, cm, sm, f_g)
+      end if
+
+      j = 0
+      do i = 1, multi_grid(k)%ngrid
+        if(multi_grid(k)%igrid(i) /= 0) then
+          j = j + 1
+          write(nouf, '(4G20.10)', advance='no') multi_grid(k)%zgrid(i)
+          do m = 1, isig
+            write(nouf, '(4G20.10)', advance='no') eigf(j, m)
+          end do
+          write(nouf, *)
+        else
+          write(nouf, '(4G20.10)', advance='no') multi_grid(k)%zgrid(i)
+          do m = 1, isig
+            write(nouf, '(4G20.10)', advance='no') zero
+          end do
+          write(nouf, *)
+        end if
+      end do
+      if(allocated(eigf)) deallocate(eigf)
+    end do
+    deallocate(w)
+  end subroutine plot_multi
 
 end module surface
 

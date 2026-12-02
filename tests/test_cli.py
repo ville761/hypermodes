@@ -327,6 +327,145 @@ sig0 = 0.01
         self.assertEqual(proc2.returncode, 0, proc2.stderr)
         self.assertIn("Warning in writeevec", proc2.stderr)
 
+    def test_multichart_bolza_tasks(self):
+        common = f"""
+genus = 2
+chart_mode = 1
+{BOLZA_PARAMS}
+N = 28
+nb1 = 32
+nr = 10
+nsig = 5
+sig0 = 0.1
+tans = .true.
+rtol = 1.0e-12
+atol = 1.0e-12
+"""
+        proc1, out1 = run_hypermodes(
+            f"""
+task = 1
+{common}
+lam0 = 3.2
+lam1 = 4.5
+dlam1 = 0.005
+dlam2 = 0.15
+nbi = 7
+bisec = .true.
+"""
+        )
+        self.assertEqual(proc1.returncode, 0, proc1.stderr)
+        eig_lines = [ln for ln in out1["eig.000"].splitlines() if ln.strip()]
+        self.assertEqual(len(eig_lines), 1)
+        vals = parse_float_tokens(eig_lines[0])
+        self.assertAlmostEqual(vals[0], 3.83888725884306, delta=1.0e-8)
+        self.assertTrue(all(s < 1.0e-7 for s in vals[1:4]))
+        self.assertGreater(vals[4], 0.1)
+
+        eig_str = f"{vals[0]:.15f}\n"
+        proc2, out2 = run_hypermodes(f"task = 2\n{common}", extra_files={"eig": eig_str})
+        self.assertEqual(proc2.returncode, 0, proc2.stderr)
+        v_lines = [ln for ln in out2["v.0001"].splitlines() if ln.strip()]
+        self.assertEqual(len(v_lines), 2 * 2 * (2 * 28 + 1))
+
+        proc4, out4 = run_hypermodes(f"task = 4\n{common}", extra_files={"eig": eig_str})
+        self.assertEqual(proc4.returncode, 0, proc4.stderr)
+        err_vals = parse_float_tokens(out4["error_estimates"].splitlines()[0])
+        self.assertTrue(all(e < 1.0e-4 for e in err_vals[1:4]))
+        self.assertGreater(err_vals[4], 1.0)
+
+        proc5, out5 = run_hypermodes(f"task = 5\n{common}\ndl = 0.5", extra_files={"eig": eig_str})
+        self.assertEqual(proc5.returncode, 0, proc5.stderr)
+        psi_lines = [ln for ln in out5["psi.0001"].splitlines() if ln.strip()]
+        self.assertTrue(psi_lines)
+        self.assertTrue(any(abs(x) > 1.0e-3 for ln in psi_lines for x in parse_float_tokens(ln)[2:]))
+
+    def test_genus2_dumbbell_matches_theta(self):
+        theta_cfg = """
+task = 1
+genus = 2
+chart_mode = 1
+ell(1:3) = 5.0, 3.0, 3.0
+twist(1:3) = 0.0, 0.0, 0.0
+pants(:, 1) = 1, 3, 2
+pants(:, 2) = 1, 2, 3
+N = 24
+nb1 = 28
+nr = 10
+lam0 = 0.5
+lam1 = 5.0
+dlam1 = 0.005
+dlam2 = 0.1
+nsig = 4
+nbi = 7
+sig0 = 0.1
+bisec = .true.
+tans = .true.
+rtol = 1.0e-12
+atol = 1.0e-12
+"""
+        dumbbell_cfg = theta_cfg.replace(
+            "ell(1:3) = 5.0, 3.0, 3.0", "ell(1:3) = 4.70863671144199, 3.0, 3.0"
+        ).replace(
+            "pants(:, 1) = 1, 3, 2\npants(:, 2) = 1, 2, 3",
+            "pants(:, 1) = 1, 2, 2\npants(:, 2) = 1, 3, 3",
+        )
+        proc_th, out_th = run_hypermodes(theta_cfg)
+        proc_db, out_db = run_hypermodes(dumbbell_cfg)
+        self.assertEqual(proc_th.returncode, 0, proc_th.stderr)
+        self.assertEqual(proc_db.returncode, 0, proc_db.stderr)
+
+        eigs_th = [parse_float_tokens(ln) for ln in out_th["eig.000"].splitlines() if ln.strip()]
+        eigs_db = [parse_float_tokens(ln) for ln in out_db["eig.000"].splitlines() if ln.strip()]
+        self.assertGreaterEqual(len(eigs_th), 2)
+        self.assertEqual(len(eigs_th), len(eigs_db))
+        for r_th, r_db in zip(eigs_th, eigs_db):
+            self.assertAlmostEqual(r_th[0], r_db[0], delta=1.0e-6)
+            mult_th = sum(1 for s in r_th[1:] if s < 1.0e-5)
+            mult_db = sum(1 for s in r_db[1:] if s < 1.0e-5)
+            self.assertEqual(mult_th, mult_db)
+            self.assertGreaterEqual(mult_th, 1)
+
+    def test_negative_invalid_pants_topology(self):
+        bad_cases = [
+            (
+                "disconnected genus-3 theta+theta",
+                """
+task = 1
+genus = 3
+chart_mode = 1
+ell(1:6) = 4.0, 4.0, 4.0, 4.0, 4.0, 4.0
+pants(:, 1) = 1, 2, 3
+pants(:, 2) = 1, 3, 2
+pants(:, 3) = 4, 5, 6
+pants(:, 4) = 4, 6, 5
+""",
+            ),
+            (
+                "invalid cuff incidence count",
+                """
+task = 1
+genus = 2
+chart_mode = 1
+ell(1:3) = 4.0, 4.0, 4.0
+pants(:, 1) = 1, 1, 1
+pants(:, 2) = 2, 3, 3
+""",
+            ),
+            (
+                "missing pants for genus 3",
+                """
+task = 1
+genus = 3
+ell(1:6) = 4.0, 4.0, 4.0, 4.0, 4.0, 4.0
+""",
+            ),
+        ]
+        for label, body in bad_cases:
+            with self.subTest(label=label):
+                proc, _ = run_hypermodes(body)
+                self.assertNotEqual(proc.returncode, 0)
+                self.assertTrue(proc.stderr.strip(), f"Expected stderr message for {label}")
+
 
 if __name__ == "__main__":
     unittest.main()

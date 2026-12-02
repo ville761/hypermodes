@@ -44,15 +44,18 @@ program emodes
   real(WP) :: dl ! size of unit cell for plotting
   integer :: N, nb1, nsig, nbi, ns, nr, task, iovar
   integer :: ierr,my_id,nthreads
+  integer :: genus, chart_mode, npants, ncuffs
+  real(WP) :: ell(MAX_CUFFS), twist(MAX_CUFFS)
+  integer :: pants(3, MAX_PANTS)
   real(WP) :: lam0,lam1,dlam1,dlam2,rc,sig0,rtol,atol,lam02,lam12,d,ld,p(6),Lp
-  logical :: thereis,bisec,tans
+  logical :: thereis,bisec,tans,use_general
   character(len=100) :: ouf,ouf2,ouf3,ouf4,ouf5,sigf,eigf
   character(len=200) :: iomsg_buf
   character(len=3) :: cid
   ! input parameters
   namelist /input/ell1,ell2,ell3,t1,t2,t3,N,lam0,lam1,dlam1,dlam2,nb1,ouf, &
     nsig,bisec,nbi,sig0,ouf2,nr,rtol,atol,dl,task,tans, &
-    ouf3,Lp, ouf4
+    ouf3,Lp, ouf4, genus, ell, twist, pants, chart_mode
 
 #if MPI==1
   call MPI_INIT(ierr)
@@ -134,6 +137,12 @@ program emodes
   task = 1
   ! width of standard cell for plotting as listplot
   dl = 0.1_wp
+  ! higher-genus multi-chart defaults (inactive when kept at defaults on g=2)
+  genus = 2
+  chart_mode = 0
+  ell = -one
+  twist = zero
+  pants = 0
  
  
  
@@ -154,9 +163,6 @@ program emodes
   end if
   write(*,nml=input)
 
-  if(ell1 <= zero .or. ell2 <= zero .or. ell3 <= zero) then
-    call fatal_error('Error in input.dat: Lengths ell1, ell2, ell3 must be > 0.')
-  end if
   if(N < 0 .or. nb1 < 2 .or. nr < 2) then
     call fatal_error('Error in input.dat: Invalid N (< 0), nb1 (< 2), or nr (< 2).')
   end if
@@ -172,10 +178,36 @@ program emodes
   if(task == 5 .and. dl <= zero) then
     call fatal_error('Error in input.dat: dl must be > 0 for task 5.')
   end if
- 
-  !for compatibility with Peter Buser's convention flip t2 -> 1-t2, t3 -> 1-t3
-  t2 = 1.0_wp - t2
-  t3 = 1.0_wp - t3
+
+  use_general = (genus /= 2 .or. any(pants /= 0) .or. any(ell > zero) .or. chart_mode /= 0)
+
+  if(use_general) then
+    if(genus < 2 .or. genus > MAX_GENUS) then
+      call fatal_error('Error in input.dat: genus must be between 2 and MAX_GENUS.')
+    end if
+    npants = 2 * genus - 2
+    ncuffs = 3 * genus - 3
+    if(genus == 2 .and. all(pants(:, 1:2) == 0)) then
+      pants(:, 1) = [1, 3, 2]
+      pants(:, 2) = [1, 2, 3]
+      if(all(ell(1:3) <= zero)) then
+        ell(1:3) = [ell1, ell2, ell3]
+        twist(1:3) = [t1, t2, t3]
+      end if
+    else if(all(pants(:, 1:npants) == 0)) then
+      call fatal_error('Error in input.dat: pants connectivity must be specified for genus > 2.')
+    end if
+    if(any(ell(1:ncuffs) <= zero)) then
+      call fatal_error('Error in input.dat: All cuff lengths ell(1:3g-3) must be > 0.')
+    end if
+  else
+    if(ell1 <= zero .or. ell2 <= zero .or. ell3 <= zero) then
+      call fatal_error('Error in input.dat: Lengths ell1, ell2, ell3 must be > 0.')
+    end if
+    !for compatibility with Peter Buser's convention flip t2 -> 1-t2, t3 -> 1-t3
+    t2 = 1.0_wp - t2
+    t3 = 1.0_wp - t3
+  end if
 
   select case(task)
     case(1)
@@ -196,24 +228,55 @@ program emodes
       eigf = trim(ouf2) // '.' // cid
       write(*,'(A,I2,A,G10.5,A,G10.5,A)') 'Thread ',my_id, &
         ' working on the interval [',lam02,',',lam12,'].'
-      call task1(ell1,ell2,ell3,t1,t2,t3,N,lam02,lam12,dlam1,dlam2,nb1,sigf,rc, &
-        nsig,bisec,nbi,sig0,eigf,nr,rtol,atol,tans)
+      if(use_general) then
+        call task1(ell1,ell2,ell3,t1,t2,t3,N,lam02,lam12,dlam1,dlam2,nb1,sigf,rc, &
+          nsig,bisec,nbi,sig0,eigf,nr,rtol,atol,tans, &
+          genus=genus,ell_arr=ell(1:ncuffs),twist_arr=twist(1:ncuffs), &
+          pants_arr=pants(:,1:npants),chart_mode=chart_mode)
+      else
+        call task1(ell1,ell2,ell3,t1,t2,t3,N,lam02,lam12,dlam1,dlam2,nb1,sigf,rc, &
+          nsig,bisec,nbi,sig0,eigf,nr,rtol,atol,tans)
+      end if
       ! MPI parallelism ends
 #if MPI==1
       call MPI_BARRIER(MPI_COMM_WORLD,ierr)
 #endif
     case(2)
-      call task2(ouf2,ell1,ell2,ell3,t1,t2,t3,N,nb1,rc,nr,rtol,atol, &
-        tans,sig0,nsig)
+      if(use_general) then
+        call task2(ouf2,ell1,ell2,ell3,t1,t2,t3,N,nb1,rc,nr,rtol,atol, &
+          tans,sig0,nsig,genus=genus,ell_arr=ell(1:ncuffs), &
+          twist_arr=twist(1:ncuffs),pants_arr=pants(:,1:npants),chart_mode=chart_mode)
+      else
+        call task2(ouf2,ell1,ell2,ell3,t1,t2,t3,N,nb1,rc,nr,rtol,atol, &
+          tans,sig0,nsig)
+      end if
     case(3)
-      call task3(ell1,ell2,ell3,t1,t2,t3,dlam1,N,nb1,rc, &
-        nsig,nbi,ouf2,ouf3,nr,rtol,atol,tans) 
-    case(4) 
+      if(use_general) then
+        call task3(ell1,ell2,ell3,t1,t2,t3,dlam1,N,nb1,rc, &
+          nsig,nbi,ouf2,ouf3,nr,rtol,atol,tans,genus=genus,ell_arr=ell(1:ncuffs), &
+          twist_arr=twist(1:ncuffs),pants_arr=pants(:,1:npants),chart_mode=chart_mode)
+      else
+        call task3(ell1,ell2,ell3,t1,t2,t3,dlam1,N,nb1,rc, &
+          nsig,nbi,ouf2,ouf3,nr,rtol,atol,tans)
+      end if
+    case(4)
+      if(use_general) then
         call task4(ouf2,ouf4,ell1,ell2,ell3,t1,t2,t3,N,nb1,rc,nr,rtol,atol, &
-        tans,sig0,nsig)
+          tans,sig0,nsig,genus=genus,ell_arr=ell(1:ncuffs), &
+          twist_arr=twist(1:ncuffs),pants_arr=pants(:,1:npants),chart_mode=chart_mode)
+      else
+        call task4(ouf2,ouf4,ell1,ell2,ell3,t1,t2,t3,N,nb1,rc,nr,rtol,atol, &
+          tans,sig0,nsig)
+      end if
     case(5)
-      call task5(ouf2,ouf5,ell1,ell2,ell3,t1,t2,t3,N,nb1,rc,nsig,nr,rtol,atol, &
-        dl,sig0,tans)
+      if(use_general) then
+        call task5(ouf2,ouf5,ell1,ell2,ell3,t1,t2,t3,N,nb1,rc,nsig,nr,rtol,atol, &
+          dl,sig0,tans,genus=genus,ell_arr=ell(1:ncuffs), &
+          twist_arr=twist(1:ncuffs),pants_arr=pants(:,1:npants),chart_mode=chart_mode)
+      else
+        call task5(ouf2,ouf5,ell1,ell2,ell3,t1,t2,t3,N,nb1,rc,nsig,nr,rtol,atol, &
+          dl,sig0,tans)
+      end if
     case default
       call fatal_error('Error: Unknown task.')
   end select
