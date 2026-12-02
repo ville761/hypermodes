@@ -44,7 +44,7 @@ module linalg
   end interface
 
   private
-  public :: norm, qr0, qr_r, subspace_svd, dagger, idmat, svdlist, &
+  public :: norm, qr0, qr_r, subspace_svd, subspace_svd_rb, dagger, idmat, svdlist, &
             colpivot, permute, invpermute, normalize, svddcmp, proj, proj2, &
             gramschmidt, eigval, diag, invmul, inv3x3, eigval2, rlinsolve, &
             pseudoinverse,inv2x2, rsvddcmp
@@ -467,6 +467,174 @@ module linalg
     end if
     return
   end subroutine subspace_svd
+
+  subroutine subspace_svd_rb(A, RB, s, ns, v, Rmat)
+    ! Compute the smallest ns singular values s(1:ns) (ascending) and optionally
+    ! right singular vectors v(:,1:ns) of Q(1:m1,:), where [A; RB] = Q * Rmat
+    ! and RB is already upper-triangular (e.g. blkdiag of chart QR factors).
+    real(WP), dimension(:,:), intent(in) :: A, RB
+    real(WP), dimension(:), intent(out) :: s
+    integer, intent(in) :: ns
+    real(WP), dimension(:,:), intent(out), optional :: v, Rmat
+
+    integer(LAPACK_INT) :: m1, n, m3, mtot, nb, info, lwork, lq
+    integer(LAPACK_INT) :: lda_a, lda_st, ldu, ldvt
+    real(WP) :: wq(1)
+    integer :: i, j, nb_int
+    character(len=1) :: jobz
+    external :: DGEQRF, DORGQR, DGESDD
+
+    m1 = size(A, 1)
+    n  = size(A, 2)
+    if(size(RB, 1) /= n .or. size(RB, 2) /= n) then
+      call fatal_error('Error in subspace_svd_rb: Dimension mismatch in RB.')
+    end if
+    nb = min(m1, n)
+    nb_int = int(nb)
+    if(ns < 1 .or. ns > nb_int .or. size(s) < ns) then
+      call fatal_error('Error in subspace_svd_rb: Invalid ns or s too small.')
+    end if
+    if(present(v)) then
+      if(size(v, 1) < int(n) .or. size(v, 2) < ns) then
+        call fatal_error('Error in subspace_svd_rb: Dimension mismatch in v.')
+      end if
+      jobz = 'S'
+    else
+      jobz = 'N'
+    end if
+    if(present(Rmat)) then
+      if(size(Rmat, 1) /= int(n) .or. size(Rmat, 2) /= int(n)) then
+        call fatal_error('Error in subspace_svd_rb: Dimension mismatch in Rmat.')
+      end if
+    end if
+
+    call ensure_rvec(ws_tau, n)
+    call ensure_rvec(ws_sig, nb)
+    call ensure_ivec(ws_iwork, 8_LAPACK_INT * nb)
+
+    if(jobz == 'S') then
+      call ensure_rmat(ws_u2, max(1_LAPACK_INT, merge(n, m1, m1 >= n)), nb)
+      call ensure_rmat(ws_vt, nb, n)
+      ldu  = int(size(ws_u2, 1), LAPACK_INT)
+      ldvt = int(size(ws_vt, 1), LAPACK_INT)
+    else
+      call ensure_rmat(ws_u2, 1_LAPACK_INT, 1_LAPACK_INT)
+      call ensure_rmat(ws_vt, 1_LAPACK_INT, 1_LAPACK_INT)
+      ldu  = 1_LAPACK_INT
+      ldvt = 1_LAPACK_INT
+    end if
+
+    if(m1 >= n) then
+      m3 = 2_LAPACK_INT * n
+      call ensure_rmat(ws_a, m1, n)
+      call ensure_rmat(ws_rst, m3, n)
+      lda_a  = int(size(ws_a, 1), LAPACK_INT)
+      lda_st = int(size(ws_rst, 1), LAPACK_INT)
+
+      lwork = -1_LAPACK_INT
+      call DGEQRF(m1, n, ws_a, lda_a, ws_tau, wq, lwork, info)
+      if(info /= 0) call fatal_error('Error in subspace_svd_rb (DGEQRF A query): LAPACK error.')
+      lq = nint(wq(1), LAPACK_INT)
+      call DGEQRF(m3, n, ws_rst, lda_st, ws_tau, wq, lwork, info)
+      if(info /= 0) call fatal_error('Error in subspace_svd_rb (DGEQRF Rst query): LAPACK error.')
+      lq = max(lq, nint(wq(1), LAPACK_INT))
+      call DORGQR(m3, n, n, ws_rst, lda_st, ws_tau, wq, lwork, info)
+      if(info /= 0) call fatal_error('Error in subspace_svd_rb (DORGQR Rst query): LAPACK error.')
+      lq = max(lq, nint(wq(1), LAPACK_INT))
+      call DGESDD(jobz, n, n, ws_rst, lda_st, ws_sig, ws_u2, ldu, ws_vt, ldvt, &
+                  wq, lwork, ws_iwork, info)
+      if(info /= 0) call fatal_error('Error in subspace_svd_rb (DGESDD query): LAPACK error.')
+      lq = max(1_LAPACK_INT, lq, nint(wq(1), LAPACK_INT))
+      call ensure_rvec(ws_work, lq)
+
+      ws_a(1:m1, 1:n) = A
+      call DGEQRF(m1, n, ws_a, lda_a, ws_tau, ws_work, lq, info)
+      if(info /= 0) then
+        call fatal_error('Error in subspace_svd_rb (DGEQRF A): LAPACK error.')
+      end if
+
+      ws_rst(1:m3, 1:n) = zero
+      do j = 1, int(n)
+        ws_rst(1:j, j) = ws_a(1:j, j)
+        ws_rst(int(n)+1:int(n)+j, j) = RB(1:j, j)
+      end do
+
+      call DGEQRF(m3, n, ws_rst, lda_st, ws_tau, ws_work, lq, info)
+      if(info /= 0) then
+        call fatal_error('Error in subspace_svd_rb (DGEQRF Rst): LAPACK error.')
+      end if
+
+      if(present(Rmat)) then
+        do j = 1, int(n)
+          Rmat(1:j, j) = ws_rst(1:j, j)
+          if(j < int(n)) Rmat(j+1:int(n), j) = zero
+        end do
+      end if
+
+      call DORGQR(m3, n, n, ws_rst, lda_st, ws_tau, ws_work, lq, info)
+      if(info /= 0) then
+        call fatal_error('Error in subspace_svd_rb (DORGQR Rst): LAPACK error.')
+      end if
+
+      call DGESDD(jobz, n, n, ws_rst, lda_st, ws_sig, ws_u2, ldu, ws_vt, ldvt, &
+                  ws_work, lq, ws_iwork, info)
+      if(info /= 0) then
+        call fatal_error('Error in subspace_svd_rb (DGESDD): LAPACK error.')
+      end if
+    else
+      mtot = m1 + n
+      call ensure_rmat(ws_rst, mtot, n)
+      lda_st = int(size(ws_rst, 1), LAPACK_INT)
+
+      lwork = -1_LAPACK_INT
+      call DGEQRF(mtot, n, ws_rst, lda_st, ws_tau, wq, lwork, info)
+      if(info /= 0) call fatal_error('Error in subspace_svd_rb (fallback DGEQRF query): LAPACK error.')
+      lq = nint(wq(1), LAPACK_INT)
+      call DORGQR(mtot, n, n, ws_rst, lda_st, ws_tau, wq, lwork, info)
+      if(info /= 0) call fatal_error('Error in subspace_svd_rb (fallback DORGQR query): LAPACK error.')
+      lq = max(lq, nint(wq(1), LAPACK_INT))
+      call DGESDD(jobz, m1, n, ws_rst, lda_st, ws_sig, ws_u2, ldu, ws_vt, ldvt, &
+                  wq, lwork, ws_iwork, info)
+      if(info /= 0) call fatal_error('Error in subspace_svd_rb (fallback DGESDD query): LAPACK error.')
+      lq = max(1_LAPACK_INT, lq, nint(wq(1), LAPACK_INT))
+      call ensure_rvec(ws_work, lq)
+
+      ws_rst(1:m1, 1:n) = A
+      ws_rst(m1+1:mtot, 1:n) = RB
+      call DGEQRF(mtot, n, ws_rst, lda_st, ws_tau, ws_work, lq, info)
+      if(info /= 0) then
+        call fatal_error('Error in subspace_svd_rb (fallback DGEQRF): LAPACK error.')
+      end if
+
+      if(present(Rmat)) then
+        do j = 1, int(n)
+          Rmat(1:j, j) = ws_rst(1:j, j)
+          if(j < int(n)) Rmat(j+1:int(n), j) = zero
+        end do
+      end if
+
+      call DORGQR(mtot, n, n, ws_rst, lda_st, ws_tau, ws_work, lq, info)
+      if(info /= 0) then
+        call fatal_error('Error in subspace_svd_rb (fallback DORGQR): LAPACK error.')
+      end if
+
+      call DGESDD(jobz, m1, n, ws_rst, lda_st, ws_sig, ws_u2, ldu, ws_vt, ldvt, &
+                  ws_work, lq, ws_iwork, info)
+      if(info /= 0) then
+        call fatal_error('Error in subspace_svd_rb (fallback DGESDD): LAPACK error.')
+      end if
+    end if
+
+    do i = 1, ns
+      s(i) = ws_sig(nb_int - i + 1)
+    end do
+    if(present(v)) then
+      do i = 1, ns
+        v(1:int(n), i) = ws_vt(nb_int - i + 1, 1:int(n))
+      end do
+    end if
+    return
+  end subroutine subspace_svd_rb
 
   subroutine qr0c(A,Q,R)
     ! economy size QR decomposition of matrix A

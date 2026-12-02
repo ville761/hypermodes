@@ -48,7 +48,7 @@ module linalg
   end interface
 
   private
-  public :: norm, qr0, qr_r, subspace_svd, rsvddcmp, dagger, rlinsolve, idmat, &
+  public :: norm, qr0, qr_r, subspace_svd, subspace_svd_rb, rsvddcmp, dagger, rlinsolve, idmat, &
             svdlist, colpivot, permute, invpermute, normalize, proj, &
             gramschmidt, diag, inv3x3, evtri, &
             bidiag, eigval, svddcmp, eigval2, inv2x2
@@ -337,6 +337,19 @@ module linalg
     deallocate(ABmat, Qmat, Rtmp)
     return
   end subroutine subspace_svd
+
+  subroutine subspace_svd_rb(A, RB, s, ns, v, Rmat)
+    ! Fallback implementation delegating pre-factored RB directly to subspace_svd
+    real(WP), dimension(:,:), intent(in) :: A, RB
+    real(WP), dimension(:), intent(out) :: s
+    integer, intent(in) :: ns
+    real(WP), dimension(:,:), intent(out), optional :: v, Rmat
+    if(size(RB, 1) /= size(A, 2) .or. size(RB, 2) /= size(A, 2)) then
+      call fatal_error('Error in subspace_svd_rb: Dimension mismatch in RB.')
+    end if
+    call subspace_svd(A, RB, s, ns, v, Rmat)
+    return
+  end subroutine subspace_svd_rb
 
  function inv2x2(A) result(B)
     ! calculate B = A^-1, where A is a real 2x2 matrix

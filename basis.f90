@@ -22,7 +22,7 @@ module basis
   implicit none
 
   private
-  public :: fz, fz_both, fz_both_real, rfun1, rfun_both_sorted
+  public :: fz, fz_both, fz_both_real, rfun1, rfun_both_sorted, rfun_chart_modes
 
   contains
 
@@ -576,5 +576,379 @@ module basis
 
     return
   end subroutine rfun_taylor_sorted
+
+
+  subroutine rfun_interval_taylor(m,ell,lam,r_start,r_end,y_init,yp_init,rs_asc,ix_map, &
+      rtol,atol,p_out,dp_out,ierr,skip_start)
+    ! Integrate the radial basis ODE for a single initial condition (y_init, yp_init)
+    ! from r_start to r_end (supporting both forward and backward integration) over
+    ! ascending points rs_asc(:), storing values at ix_map(:). Rescales running state
+    ! to prevent floating-point overflow on high-m evanescent modes.
+    integer, intent(in) :: m
+    real(WP), intent(in) :: ell,lam,r_start,r_end,y_init,yp_init,rtol,atol
+    real(WP), dimension(:), intent(in) :: rs_asc
+    integer, dimension(:), intent(in) :: ix_map
+    real(WP), dimension(:), intent(inout) :: p_out,dp_out
+    integer, intent(out) :: ierr
+    logical, intent(in) :: skip_start
+
+    integer, parameter :: P = merge(36, 24, prec > 20)
+    integer, parameter :: max_steps = 100000
+    integer :: nr,k,n,ip,nstep,dir,n_written,j
+    integer :: written(size(rs_asc))
+    real(WP) :: mu,mu2,rcur,h,habs,hmax,wr,tol,abs_floor,tol_r,mag
+    real(WP) :: y,yp,ny,nyp,A,B,c0,c1,c2,c3,c4,d0,d1,d2,d3,e0,e1,e2,inv_c0
+    real(WP) :: h2,h3,h4,sc1,sc2,sc3,sc4,sd0,sd1,sd2,sd3,se0,se1,se2
+    real(WP) :: bcoef(0:P),sval,u,err,scale_v,maxb,val,dval,fac
+    logical :: is_last
+
+    ierr = 0
+    nr = size(rs_asc)
+    if(nr == 0) return
+
+    mu = twopi * real(m, wp) / ell
+    mu2 = mu * mu
+    tol = max(rtol, 10.0_wp * eps)
+    abs_floor = max(atol, beta) / tol
+    tol_r = 100.0_wp * eps * max(one, abs(r_start), abs(r_end))
+
+    dir = merge(1, -1, r_end >= r_start)
+    y = y_init
+    yp = yp_init
+    n_written = 0
+
+    if(dir > 0) then
+      ip = 1
+      do while(ip <= nr)
+        if(rs_asc(ip) >= r_start - tol_r) exit
+        ip = ip + 1
+      end do
+      do while(ip <= nr)
+        if(rs_asc(ip) > r_start + tol_r) exit
+        if(.not. skip_start) then
+          n_written = n_written + 1
+          written(n_written) = ix_map(ip)
+          p_out(ix_map(ip)) = y
+          dp_out(ix_map(ip)) = yp
+        end if
+        ip = ip + 1
+      end do
+    else
+      ip = nr
+      do while(ip >= 1)
+        if(rs_asc(ip) <= r_start + tol_r) exit
+        ip = ip - 1
+      end do
+      do while(ip >= 1)
+        if(rs_asc(ip) < r_start - tol_r) exit
+        if(.not. skip_start) then
+          n_written = n_written + 1
+          written(n_written) = ix_map(ip)
+          p_out(ix_map(ip)) = y
+          dp_out(ix_map(ip)) = yp
+        end if
+        ip = ip - 1
+      end do
+    end if
+
+    rcur = r_start
+    nstep = 0
+
+    do while(((dir > 0 .and. ip <= nr .and. rs_asc(ip) <= r_end + tol_r .and. rcur < r_end) .or. &
+              (dir < 0 .and. ip >= 1  .and. rs_asc(ip) >= r_end - tol_r .and. rcur > r_end)))
+      nstep = nstep + 1
+      if(nstep > max_steps) then
+        ierr = 2
+        return
+      end if
+
+      mag = max(abs(y), abs(yp))
+      if(mag > 1.0e60_wp) then
+        y = y * 1.0e-50_wp
+        yp = yp * 1.0e-50_wp
+        do j = 1, n_written
+          p_out(written(j)) = p_out(written(j)) * 1.0e-50_wp
+          dp_out(written(j)) = dp_out(written(j)) * 1.0e-50_wp
+        end do
+      else if(mag > zero .and. mag < 1.0e-60_wp) then
+        y = y * 1.0e50_wp
+        yp = yp * 1.0e50_wp
+        do j = 1, n_written
+          p_out(written(j)) = p_out(written(j)) * 1.0e50_wp
+          dp_out(written(j)) = dp_out(written(j)) * 1.0e50_wp
+        end do
+      end if
+
+      A = one + rcur * rcur
+      wr = sqrt(abs(lam - mu2 / A) / A)
+      hmax = min(abs(r_end - rcur), 0.4_wp * sqrt(A))
+      if(lam > mu2 / A) then
+        habs = min(hmax, 2.5_wp / max(one, wr))
+      else
+        habs = min(hmax, 5.5_wp / max(one, wr))
+      end if
+      if(habs <= zero) exit
+
+      B = two * rcur
+      c0 = A * A
+      c1 = two * A * B
+      c2 = B * B + two * A
+      c3 = two * B
+      c4 = one
+      d0 = two * rcur * A
+      d1 = two * (A + rcur * B)
+      d2 = two * (B + rcur)
+      d3 = two
+      e0 = lam * A - mu2
+      e1 = two * lam * rcur
+      e2 = lam
+      inv_c0 = one / c0
+
+      do
+        h = real(dir, wp) * habs
+        h2 = h * h; h3 = h2 * h; h4 = h2 * h2
+        sc1 = c1 * h;  sc2 = c2 * h2; sc3 = c3 * h3; sc4 = c4 * h4
+        sd0 = d0 * h;  sd1 = d1 * h2; sd2 = d2 * h3; sd3 = d3 * h4
+        se0 = e0 * h2; se1 = e1 * h3; se2 = e2 * h4
+
+        bcoef(0) = y
+        bcoef(1) = yp * h
+
+        do n = 0, P - 2
+          sval = sd0 * real(n + 1, wp) * bcoef(n + 1) + se0 * bcoef(n)
+          if(n >= 1) then
+            sval = sval + sc1 * real((n + 1) * n, wp) * bcoef(n + 1) + &
+                          sd1 * real(n, wp) * bcoef(n) + se1 * bcoef(n - 1)
+          end if
+          if(n >= 2) then
+            sval = sval + sc2 * real(n * (n - 1), wp) * bcoef(n) + &
+                          sd2 * real(n - 1, wp) * bcoef(n - 1) + se2 * bcoef(n - 2)
+          end if
+          if(n >= 3) then
+            sval = sval + sc3 * real((n - 1) * (n - 2), wp) * bcoef(n - 1) + &
+                          sd3 * real(n - 2, wp) * bcoef(n - 2)
+          end if
+          if(n >= 4) then
+            sval = sval + sc4 * real((n - 2) * (n - 3), wp) * bcoef(n - 2)
+          end if
+          fac = -inv_c0 / real((n + 2) * (n + 1), wp)
+          bcoef(n + 2) = sval * fac
+        end do
+
+        ny = zero; nyp = zero; maxb = abs(bcoef(0))
+        do k = P, 1, -1
+          ny = ny + bcoef(k)
+          nyp = nyp + real(k, wp) * bcoef(k)
+          if(abs(bcoef(k)) > maxb) maxb = abs(bcoef(k))
+        end do
+        ny = ny + bcoef(0)
+        nyp = nyp / h
+
+        scale_v = max(abs_floor, abs(ny), abs(nyp) * habs, abs(y), abs(yp) * habs)
+        err = max(abs(bcoef(P)) + abs(bcoef(P - 1)), &
+                  real(P, wp) * abs(bcoef(P)) + real(P - 1, wp) * abs(bcoef(P - 1))) / scale_v
+
+        if(err <= tol .and. maxb <= 16.0_wp * scale_v) exit
+        if(habs <= 1.0e-13_wp) then
+          if(.not. (err <= tol)) then
+            ierr = 2
+            return
+          end if
+          exit
+        end if
+
+        if(err > tol) then
+          habs = habs * max(0.25_wp, min(0.75_wp, 0.85_wp * (tol / err)**(one / real(P - 1, wp))))
+        else if(.not. (err <= tol)) then
+          habs = 0.25_wp * habs
+        else
+          habs = habs * 0.5_wp
+        end if
+      end do
+
+      if(dir > 0) then
+        is_last = (rcur + h >= r_end - tol_r)
+        do while(ip <= nr)
+          if(rs_asc(ip) > r_end + tol_r) exit
+          if(.not. is_last .and. rs_asc(ip) > rcur + h) exit
+          u = min(one, max(zero, (rs_asc(ip) - rcur) / h))
+          val = bcoef(P); dval = zero
+          do k = P - 1, 0, -1
+            dval = dval * u + val
+            val  = val  * u + bcoef(k)
+          end do
+          n_written = n_written + 1
+          written(n_written) = ix_map(ip)
+          p_out(ix_map(ip)) = val
+          dp_out(ix_map(ip)) = dval / h
+          ip = ip + 1
+        end do
+      else
+        is_last = (rcur + h <= r_end + tol_r)
+        do while(ip >= 1)
+          if(rs_asc(ip) < r_end - tol_r) exit
+          if(.not. is_last .and. rs_asc(ip) < rcur + h) exit
+          u = min(one, max(zero, (rs_asc(ip) - rcur) / h))
+          val = bcoef(P); dval = zero
+          do k = P - 1, 0, -1
+            dval = dval * u + val
+            val  = val  * u + bcoef(k)
+          end do
+          n_written = n_written + 1
+          written(n_written) = ix_map(ip)
+          p_out(ix_map(ip)) = val
+          dp_out(ix_map(ip)) = dval / h
+          ip = ip - 1
+        end do
+      end if
+
+      rcur = rcur + h
+      y = ny
+      yp = nyp
+    end do
+
+    return
+  end subroutine rfun_interval_taylor
+
+
+  subroutine rfun_chart_modes(m,ell,lam,r_min,r_max,rs_asc,ix_map,n_eval,wrp, &
+      rtol,atol,p1,dp1,p2,dp2,ierr)
+    ! Compute two linearly independent, L^2(collar)-orthonormalized radial modes
+    ! over an arbitrary chart interval [r_min, r_max] with collar quadrature
+    ! weights wrp(:) stored at indices n_eval+1 : n_eval+size(wrp). Uses directional
+    ! outward/inward integration when evanescent growth would degrade (0,1)/(1,0).
+    use util, only : asinh
+    integer, intent(in) :: m, n_eval
+    real(WP), intent(in) :: ell,lam,r_min,r_max,rtol,atol
+    real(WP), dimension(:), intent(in) :: rs_asc,wrp
+    integer, dimension(:), intent(in) :: ix_map
+    real(WP), dimension(:), intent(out) :: p1,dp1,p2,dp2
+    integer, intent(out), optional :: ierr
+
+    integer :: nall,nr_col,c_s,c_e,loc_err
+    real(WP) :: mu,span_rho,k1,k2,norm1_init,g11
+    logical :: use_directional
+
+    if(present(ierr)) ierr = 0
+    nr_col = size(wrp)
+    nall = n_eval + nr_col
+    if(m < 0 .or. ell <= zero .or. rtol <= zero .or. atol < zero .or. r_max <= r_min .or. &
+       n_eval < 0 .or. nr_col < 1 .or. size(rs_asc) /= nall .or. size(ix_map) /= nall .or. &
+       size(p1) < nall .or. size(dp1) < nall .or. size(p2) < nall .or. size(dp2) < nall) then
+      if(present(ierr)) then
+        ierr = 1
+        return
+      else
+        call fatal_error('Error in rfun_chart_modes: Invalid input parameters or dimensions.')
+      end if
+    end if
+
+    mu = twopi * real(m, wp) / ell
+    span_rho = asinh(r_max) - asinh(r_min)
+    use_directional = (mu * span_rho > 2.5_wp .and. mu * mu > lam)
+    c_s = n_eval + 1
+    c_e = nall
+
+    loc_err = 0
+    if(use_directional) then
+      k1 = sqrt(max(one, abs(mu * mu / (one + r_min * r_min) - lam))) / sqrt(one + r_min * r_min)
+      k2 = sqrt(max(one, abs(mu * mu / (one + r_max * r_max) - lam))) / sqrt(one + r_max * r_max)
+      call rfun_interval_taylor(m, ell, lam, r_min, r_max, one,  k1, rs_asc, ix_map, &
+        rtol, atol, p1, dp1, loc_err, .false.)
+      if(loc_err == 0) then
+        call rfun_interval_taylor(m, ell, lam, r_max, r_min, one, -k2, rs_asc, ix_map, &
+          rtol, atol, p2, dp2, loc_err, .false.)
+      end if
+    else
+      call integrate_midpoint(loc_err)
+    end if
+
+    if(loc_err /= 0) then
+      if(present(ierr)) then
+        ierr = loc_err
+        return
+      else
+        call fatal_error('Error in rfun_chart_modes: Radial ODE integration failed.')
+      end if
+    end if
+
+    norm1_init = ell * dot_product(wrp, p1(c_s:c_e) * p1(c_s:c_e))
+    call orthonormalize_modes(loc_err, g11)
+
+    ! Guard against accidental 1D Robin degeneracy when using directional shooting
+    if(use_directional .and. (loc_err /= 0 .or. .not. (g11 > 1.0e-12_wp * norm1_init))) then
+      call integrate_midpoint(loc_err)
+      if(loc_err /= 0) then
+        if(present(ierr)) then
+          ierr = loc_err
+          return
+        else
+          call fatal_error('Error in rfun_chart_modes: Fallback integration failed.')
+        end if
+      end if
+      call orthonormalize_modes(loc_err, g11)
+    end if
+
+    if(loc_err /= 0) then
+      if(present(ierr)) then
+        ierr = loc_err
+        return
+      else
+        call fatal_error('Error in rfun_chart_modes: Non-positive collar norm.')
+      end if
+    end if
+    return
+
+  contains
+
+    subroutine integrate_midpoint(err_code)
+      integer, intent(out) :: err_code
+      real(WP) :: r_mid
+      r_mid = merge(zero, half * (r_min + r_max), r_min <= zero .and. r_max >= zero)
+      call rfun_interval_taylor(m, ell, lam, r_mid, r_max, zero, one, rs_asc, ix_map, &
+        rtol, atol, p1, dp1, err_code, .false.)
+      if(err_code == 0 .and. r_min < r_mid) then
+        call rfun_interval_taylor(m, ell, lam, r_mid, r_min, zero, one, rs_asc, ix_map, &
+          rtol, atol, p1, dp1, err_code, .true.)
+      end if
+      if(err_code == 0) then
+        call rfun_interval_taylor(m, ell, lam, r_mid, r_max, one, zero, rs_asc, ix_map, &
+          rtol, atol, p2, dp2, err_code, .false.)
+      end if
+      if(err_code == 0 .and. r_min < r_mid) then
+        call rfun_interval_taylor(m, ell, lam, r_mid, r_min, one, zero, rs_asc, ix_map, &
+          rtol, atol, p2, dp2, err_code, .true.)
+      end if
+    end subroutine integrate_midpoint
+
+    subroutine orthonormalize_modes(err_code, norm1_sq)
+      integer, intent(out) :: err_code
+      real(WP), intent(out) :: norm1_sq
+      real(WP) :: g22, proj
+      integer :: iter
+      err_code = 0
+      g22 = ell * dot_product(wrp, p2(c_s:c_e) * p2(c_s:c_e))
+      if(.not. (g22 > zero)) then
+        err_code = 3
+        norm1_sq = zero
+        return
+      end if
+      p2(1:nall) = p2(1:nall) / sqrt(g22)
+      dp2(1:nall) = dp2(1:nall) / sqrt(g22)
+      do iter = 1, 2
+        proj = ell * dot_product(wrp, p1(c_s:c_e) * p2(c_s:c_e))
+        p1(1:nall) = p1(1:nall) - proj * p2(1:nall)
+        dp1(1:nall) = dp1(1:nall) - proj * dp2(1:nall)
+      end do
+      norm1_sq = ell * dot_product(wrp, p1(c_s:c_e) * p1(c_s:c_e))
+      if(.not. (norm1_sq > zero)) then
+        err_code = 3
+        return
+      end if
+      p1(1:nall) = p1(1:nall) / sqrt(norm1_sq)
+      dp1(1:nall) = dp1(1:nall) / sqrt(norm1_sq)
+    end subroutine orthonormalize_modes
+
+  end subroutine rfun_chart_modes
 
 end module basis

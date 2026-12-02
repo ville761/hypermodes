@@ -10,6 +10,7 @@ program test_unit
   call test_fermi_coordinates()
   call test_basis_analytic_and_wronskian()
   call test_basis_real_vs_complex()
+  call test_basis_chart_modes()
   call test_linalg_qr_and_rlinsolve()
   call test_linalg_subspace_svd()
   call test_linalg_complex_lapack()
@@ -333,14 +334,14 @@ contains
   end subroutine test_linalg_qr_and_rlinsolve
 
   subroutine check_subspace_svd_case(m1, m2, n, ns, label)
-    use linalg, only : qr0, rsvddcmp, subspace_svd, norm
+    use linalg, only : qr0, qr_r, rlinsolve, rsvddcmp, subspace_svd, subspace_svd_rb, norm
     integer, intent(in) :: m1, m2, n, ns
     character(len=*), intent(in) :: label
-    real(WP), dimension(:,:), allocatable :: A, B, AB, Q_ref, R_ref, v_ref, v, Rmat
-    real(WP), dimension(:), allocatable :: s_ref, s
+    real(WP), dimension(:,:), allocatable :: A, B, AB, Q_ref, R_ref, v_ref, v, Rmat, RB, v_rb, Rmat_rb
+    real(WP), dimension(:), allocatable :: s_ref, s, s_rb, w_rb
     integer :: i, j, nb
 
-    allocate(A(m1, n), B(m2, n), AB(m1 + m2, n), Q_ref(m1 + m2, n), R_ref(n, n))
+    allocate(A(m1, n), B(m2, n), AB(m1 + m2, n), Q_ref(m1 + m2, n), R_ref(n, n), RB(n, n))
     do j = 1, n
       do i = 1, m1
         A(i, j) = cos(0.7_wp * real(i + 2*j, wp)) + 0.1_wp * real(i, wp)
@@ -357,20 +358,32 @@ contains
     call qr0(AB, Q_ref, R_ref)
 
     nb = min(m1, n)
-    allocate(s_ref(nb), v_ref(n, nb), s(ns), v(n, ns), Rmat(n, n))
+    allocate(s_ref(nb), v_ref(n, nb), s(ns), v(n, ns), Rmat(n, n), &
+             s_rb(ns), v_rb(n, ns), Rmat_rb(n, n), w_rb(n))
     call rsvddcmp(Q_ref(1:m1, :), s_ref, v_ref)
     call subspace_svd(A, B, s, ns, v, Rmat)
+    call qr_r(B, RB)
+    call subspace_svd_rb(A, RB, s_rb, ns, v_rb, Rmat_rb)
 
     do j = 1, ns
       call assert_near_real(s(j), s_ref(j), 1.0e-12_wp, trim(label) // ': singular value mismatch')
       call assert_near_real(norm(matmul(Q_ref(1:m1, :), v(:, j))), s(j), 1.0e-12_wp, &
         trim(label) // ': right singular vector residual mismatch')
+      call assert_near_real(s_rb(j), s_ref(j), 1.0e-12_wp, trim(label) // ': RB singular value mismatch')
+      call rlinsolve(Rmat_rb, v_rb(:, j), w_rb)
+      call assert_near_real(norm(matmul(A, w_rb)), s_rb(j), 1.0e-12_wp, &
+        trim(label) // ': RB recovered ||A w|| mismatch')
+      call assert_near_real(norm(matmul(B, w_rb))**2 + s_rb(j)**2, one, 1.0e-12_wp, &
+        trim(label) // ': RB normalization ||A w||^2 + ||B w||^2 /= 1')
     end do
     call assert_near_real( &
       maxval(abs(matmul(transpose(Rmat), Rmat) - (matmul(transpose(A), A) + matmul(transpose(B), B)))), &
       zero, 1.0e-11_wp, trim(label) // ': Rmat Gram matrix mismatch')
+    call assert_near_real( &
+      maxval(abs(matmul(transpose(Rmat_rb), Rmat_rb) - (matmul(transpose(A), A) + matmul(transpose(B), B)))), &
+      zero, 1.0e-11_wp, trim(label) // ': Rmat_rb Gram matrix mismatch')
 
-    deallocate(A, B, AB, Q_ref, R_ref, s_ref, v_ref, s, v, Rmat)
+    deallocate(A, B, AB, Q_ref, R_ref, RB, s_ref, v_ref, s, v, Rmat, s_rb, v_rb, Rmat_rb, w_rb)
   end subroutine check_subspace_svd_case
 
   subroutine test_linalg_subspace_svd()
@@ -485,5 +498,105 @@ contains
       'OpenMP parallel getrelsingval disagrees with serial')
     call end_test()
   end subroutine test_surface_bolza_ground_state
+
+  subroutine test_basis_chart_modes()
+    use basis, only : rfun_chart_modes
+    use util, only : gauss_legendre, sort
+    use linalg, only : norm
+    integer, parameter :: n_eval = 5, nr_gl = 16
+    integer, parameter :: nall1 = n_eval + nr_gl, nall2 = n_eval + 2 * nr_gl
+    integer, parameter :: m_one(4) = [0, 5, 25, 45]
+    integer, parameter :: m_two(2) = [0, 25]
+    real(WP) :: ell, lam, rc, rmin, rmax, rtol, atol
+    real(WP) :: xg(nr_gl), wg(nr_gl), col1(4), col2(4)
+    real(WP) :: r1_raw(nall1), rs1(nall1), wrp1(nr_gl), p1_1(nall1), dp1_1(nall1), p2_1(nall1), dp2_1(nall1)
+    real(WP) :: r2_raw(nall2), rs2(nall2), wrp2(2*nr_gl), p1_2(nall2), dp1_2(nall2), p2_2(nall2), dp2_2(nall2)
+    real(WP) :: wval(n_eval), g11, g22, g12, wref, wscale
+    integer :: ix1(nall1), ix2(nall2), k, i, ierr
+
+    call begin_test('basis: rfun_chart_modes orthonormality, Wronskian, and m=45 conditioning')
+    ell = 3.0571418389619963_wp
+    lam = 5.3536_wp
+    rc = 0.8_wp
+    rtol = 1.0e-13_wp
+    atol = 1.0e-13_wp
+
+    call gauss_legendre(nr_gl, xg, wg)
+
+    ! 1. One-sided chart [0.0, 2.0] with collar [0.0, 0.8]
+    rmin = zero
+    rmax = two
+    r1_raw(1:n_eval) = [0.0_wp, 0.25_wp, 0.8_wp, 1.4_wp, 2.0_wp]
+    r1_raw(n_eval+1:nall1) = half * rc * (xg + one)
+    wrp1 = half * rc * wg
+    call sort(r1_raw, rs1, ix1)
+
+    do k = 1, size(m_one)
+      call rfun_chart_modes(m_one(k), ell, lam, rmin, rmax, rs1, ix1, n_eval, wrp1, &
+        rtol, atol, p1_1, dp1_1, p2_1, dp2_1, ierr)
+      call assert_eq_int(ierr, 0, 'one-sided rfun_chart_modes returned nonzero ierr')
+
+      g11 = ell * dot_product(wrp1, p1_1(n_eval+1:nall1)**2)
+      g22 = ell * dot_product(wrp1, p2_1(n_eval+1:nall1)**2)
+      g12 = ell * dot_product(wrp1, p1_1(n_eval+1:nall1) * p2_1(n_eval+1:nall1))
+      call assert_near_real(g11, one, 1.0e-13_wp, 'one-sided mode 1 not unit normalized')
+      call assert_near_real(g22, one, 1.0e-13_wp, 'one-sided mode 2 not unit normalized')
+      call assert_near_real(g12, zero, 1.0e-13_wp, 'one-sided modes not orthogonal')
+
+      do i = 1, n_eval
+        wval(i) = (one + r1_raw(i)**2) * (p1_1(i) * dp2_1(i) - p2_1(i) * dp1_1(i))
+      end do
+      wref = wval(1)
+      wscale = max(one, maxval(abs(wval)))
+      do i = 2, n_eval
+        call assert_near_real(wval(i) / wscale, wref / wscale, 1.0e-10_wp, &
+          'one-sided Wronskian invariant violated')
+      end do
+
+      if(m_one(k) >= 25) then
+        col1 = [p1_1(1), dp1_1(1), p1_1(5), dp1_1(5)]
+        col2 = [p2_1(1), dp2_1(1), p2_1(5), dp2_1(5)]
+        col1 = col1 / norm(col1)
+        col2 = col2 / norm(col2)
+        call assert_true(abs(dot_product(col1, col2)) < 0.1_wp, &
+          'one-sided boundary trace vectors lost linear independence at high m')
+      end if
+    end do
+
+    ! 2. Asymmetric two-sided chart [-1.1, 2.0] with collar [-0.7, 0.7]
+    rmin = -1.1_wp
+    rmax = two
+    r2_raw(1:n_eval) = [-1.1_wp, -0.35_wp, 0.0_wp, 0.9_wp, 2.0_wp]
+    r2_raw(n_eval+1:n_eval+nr_gl) = half * 0.7_wp * (xg - one)
+    r2_raw(n_eval+nr_gl+1:nall2) = half * 0.7_wp * (xg + one)
+    wrp2(1:nr_gl) = half * 0.7_wp * wg
+    wrp2(nr_gl+1:2*nr_gl) = half * 0.7_wp * wg
+    call sort(r2_raw, rs2, ix2)
+
+    do k = 1, size(m_two)
+      call rfun_chart_modes(m_two(k), ell, lam, rmin, rmax, rs2, ix2, n_eval, wrp2, &
+        rtol, atol, p1_2, dp1_2, p2_2, dp2_2, ierr)
+      call assert_eq_int(ierr, 0, 'two-sided rfun_chart_modes returned nonzero ierr')
+
+      g11 = ell * dot_product(wrp2, p1_2(n_eval+1:nall2)**2)
+      g22 = ell * dot_product(wrp2, p2_2(n_eval+1:nall2)**2)
+      g12 = ell * dot_product(wrp2, p1_2(n_eval+1:nall2) * p2_2(n_eval+1:nall2))
+      call assert_near_real(g11, one, 1.0e-13_wp, 'two-sided mode 1 not unit normalized')
+      call assert_near_real(g22, one, 1.0e-13_wp, 'two-sided mode 2 not unit normalized')
+      call assert_near_real(g12, zero, 1.0e-13_wp, 'two-sided modes not orthogonal')
+
+      do i = 1, n_eval
+        wval(i) = (one + r2_raw(i)**2) * (p1_2(i) * dp2_2(i) - p2_2(i) * dp1_2(i))
+      end do
+      wref = wval(3)
+      wscale = max(one, maxval(abs(wval)))
+      do i = 1, n_eval
+        call assert_near_real(wval(i) / wscale, wref / wscale, 1.0e-10_wp, &
+          'two-sided Wronskian invariant violated')
+      end do
+    end do
+
+    call end_test()
+  end subroutine test_basis_chart_modes
 
 end program test_unit
