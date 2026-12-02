@@ -14,7 +14,7 @@ You should have received a copy of the GNU General Public License along with thi
 
 ## Installation
 
-You should have a Fortran compiler and the blas/lapack libraries installed. The code is compiled using the Make utility, and there is a simple Makefile which requires a `make.inc` file. The latter file includes all the compiler-specific options. After adjusting `make.inc` and `Makefile` a simple `make` should compile the program and the executable `hypermodes` should be created in the directory.
+You should have a Fortran compiler and the blas/lapack libraries installed. The code is compiled using the Make utility, and there is a simple Makefile which requires a `make.inc` file. The latter file includes all the compiler-specific options. On macOS, ready-made templates are provided in `make.inc_accelerate` (Apple's tuned Accelerate framework, used by the default `make.inc`) and `make.inc_homebrew` (Homebrew Reference LAPACK/BLAS). After adjusting `make.inc` and `Makefile` a simple `make` should compile the program and the executable `hypermodes` should be created in the directory.
 
 We have tested our program with the intel compiler `ifort` as well as with `gfortran`.
 

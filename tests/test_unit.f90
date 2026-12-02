@@ -12,6 +12,7 @@ program test_unit
   call test_basis_real_vs_complex()
   call test_linalg_qr_and_rlinsolve()
   call test_linalg_subspace_svd()
+  call test_linalg_complex_lapack()
   call test_surface_bolza_ground_state()
 
   call test_summary()
@@ -378,6 +379,58 @@ contains
     call check_subspace_svd_case(4, 10, 6, 4, 'fallback-path')
     call end_test()
   end subroutine test_linalg_subspace_svd
+
+  subroutine test_linalg_complex_lapack()
+    use linalg, only : qr0, rsvddcmp, eigval, invmul, dagger, idmat, diag, norm
+    integer, parameter :: m = 6, n = 4, k = 3
+    complex(WP) :: A(m, n), Q(m, n), R(n, n), v(n, n)
+    complex(WP) :: U0(k, k), U(k, k), Ru(k, k), H(k, k), B(k, k), X(k, k)
+    real(WP) :: s(n), eigs(k)
+    real(WP), parameter :: exact_eigs(k) = [-2.0_wp, 1.5_wp, 4.25_wp]
+    integer :: i, j
+
+    call begin_test('linalg: complex LAPACK wrappers qr0, rsvddcmp, eigval, invmul')
+    do j = 1, n
+      do i = 1, m
+        A(i, j) = cmplx(cos(0.4_wp * real(i + j, wp)), sin(0.7_wp * real(i * j, wp)), wp)
+        if(i == j) A(i, j) = A(i, j) + cmplx(two, one, wp)
+      end do
+    end do
+
+    call qr0(A, Q, R)
+    call assert_near_real(maxval(abs(matmul(dagger(Q), Q) - idmat(n))), zero, 1.0e-12_wp, &
+      'complex Q^H Q /= I')
+    call assert_near_real(maxval(abs(matmul(Q, R) - A)), zero, 1.0e-12_wp, &
+      'complex QR /= A')
+
+    call rsvddcmp(A, s, v)
+    call assert_near_real(maxval(abs(matmul(dagger(v), v) - idmat(n))), zero, 1.0e-12_wp, &
+      'complex V^H V /= I')
+    do j = 1, n
+      call assert_near_real(norm(matmul(A, v(:, j))), s(j), 1.0e-12_wp, &
+        'complex rsvddcmp ||A v_j|| /= s_j')
+    end do
+
+    do j = 1, k
+      do i = 1, k
+        U0(i, j) = cmplx(real(i + j, wp) * 0.2_wp, -0.3_wp * real(i * j, wp), wp)
+        B(i, j) = cmplx(sin(real(i + 2*j, wp)), cos(real(2*i - j, wp)), wp)
+      end do
+      U0(j, j) = U0(j, j) + cmplx(3.0_wp, -one, wp)
+    end do
+    call qr0(U0, U, Ru)
+    H = matmul(U, matmul(diag([1.5_wp, -2.0_wp, 4.25_wp]), dagger(U)))
+    H = half * (H + dagger(H))
+    eigs = eigval(H)
+    do i = 1, k
+      call assert_near_real(eigs(i), exact_eigs(i), 1.0e-12_wp, 'eigval Hermitian spectrum mismatch')
+    end do
+
+    X = invmul(U0, B)
+    call assert_near_real(maxval(abs(matmul(U0, X) - B)), zero, 1.0e-12_wp, &
+      'invmul residual too large')
+    call end_test()
+  end subroutine test_linalg_complex_lapack
 
   subroutine test_surface_bolza_ground_state()
     use surface, only : init, getrelsingval

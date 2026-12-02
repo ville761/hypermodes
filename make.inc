@@ -17,8 +17,6 @@ RANLIB   = ranlib
 
 LDFLAGS = -fopenmp
 
-LAPACK_LIB = /opt/homebrew/opt/lapack/lib
-LIBS	= -L$(LAPACK_LIB) -Wl,-rpath,$(LAPACK_LIB) -llapack -lblas
-#LIBS	= -L$(HOME)/LAPACK/lapack-3.1.1 $(LAPACK) $(BLAS)
-#LIBS	= $(LAPACK) $(ATLAS)
+# Apple tuned BLAS/LAPACK (Accelerate framework on macOS)
+LIBS	= -framework Accelerate
 MODS	=
