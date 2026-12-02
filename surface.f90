@@ -37,7 +37,8 @@ module surface
   implicit none
 
   private
-  public :: init,getrelsingval,writeevec,writeerror,compute_error,plot
+  public :: init,getrelsingval,getrelsingval_sector,get_num_sectors, &
+            writeevec,writeerror,compute_error,plot
 
   !----------------------------!
   ! Fenchel-Nielsen parameters !
@@ -138,6 +139,11 @@ module surface
   ! dimensions of Amatr
   integer :: n1,n2
 
+  ! discrete symmetry sectors and contiguous column permutation
+  integer :: nsec
+  integer :: sec_start(4), sec_end(4), sec_size(4)
+  integer, dimension(:), allocatable :: col_map, orig_col
+
   ! parameter giving the length of the cylinder which defines the
   ! overlap matrix
   real(WP) :: rc
@@ -187,7 +193,10 @@ module surface
     real(WP), intent(in), optional :: lam1_
     integer, intent(in), optional :: ode_method_
   
-    integer :: nall, m, ib, irow, symplcounter
+    integer :: nall, m, ib, irow, symplcounter, c0, c1, k1, isec, k, col
+    integer :: im, phi_sign, rt_sign
+    integer, dimension(:), allocatable :: sec_assign, sec_pos
+    logical :: has_refl
     real(WP), dimension(:), allocatable :: r_all, theta_b
 
     if(ell1_ <= zero .or. ell2_ <= zero .or. ell3_ <= zero) then
@@ -280,8 +289,8 @@ module surface
     call sort(abs(r_all), rs_all, ix_all)
     is_neg_b(1:nb)       = (rb_r(1:nb) < zero)
     is_neg_b(nb+1:2*nb)  = (rb_l(1:nb) < zero)
-    theta_b(1:nb)        = twopi * tb_r(1:nb) / ell1
-    theta_b(nb+1:2*nb)   = twopi * (tb_l(1:nb) / ell1 + tw1)
+    theta_b(1:nb)        = twopi * tb_r(1:nb) / ell1 - pi * tw1
+    theta_b(nb+1:2*nb)   = twopi * tb_l(1:nb) / ell1 + pi * tw1
 
     allocate(cos_b(2*nb, N), sin_b(2*nb, N))
     do m = 1, N
@@ -289,6 +298,86 @@ module surface
       sin_b(:, m) = roottwo * sin(real(m, wp) * theta_b)
     end do
     deallocate(r_all, theta_b)
+
+    ! Classify basis modes by hyperelliptic involution Phi and (if half-integer
+    ! twists) reflection R_t so columns are stored contiguously per sector.
+    has_refl = (abs(two * tw1 - real(nint(two * tw1), wp)) < 1.0e-12_wp .and. &
+                abs(two * tw2 - real(nint(two * tw2), wp)) < 1.0e-12_wp .and. &
+                abs(two * tw3 - real(nint(two * tw3), wp)) < 1.0e-12_wp)
+    nsec = merge(4, 2, has_refl)
+    k1 = nint(two * tw1)
+
+    if(allocated(col_map)) deallocate(col_map)
+    if(allocated(orig_col)) deallocate(orig_col)
+    allocate(col_map(n2), orig_col(n2), sec_assign(n2), sec_pos(nsec))
+    c0 = N + 1
+    c1 = 3*N + 2
+
+    ! m = 0 modes
+    sec_assign(c1) = 1
+    sec_assign(c0) = merge(3, 2, nsec == 4)
+    do m = 1, N
+      rt_sign = merge(1, -1, mod(k1 * m, 2) == 0)
+      ! c0+m: p0 * cos(m*theta_hat) -> phi = -1, rt = rt_sign
+      phi_sign = -1
+      if(nsec == 2) then
+        sec_assign(c0 + m) = merge(1, 2, phi_sign > 0)
+      else
+        sec_assign(c0 + m) = merge(1, 3, phi_sign > 0) + merge(0, 1, rt_sign > 0)
+      end if
+      ! c0-m: p0 * sin(m*theta_hat) -> phi = +1, rt = -rt_sign
+      phi_sign = 1
+      if(nsec == 2) then
+        sec_assign(c0 - m) = merge(1, 2, phi_sign > 0)
+      else
+        sec_assign(c0 - m) = merge(1, 3, phi_sign > 0) + merge(0, 1, (-rt_sign) > 0)
+      end if
+      ! c1+m: p1 * cos(m*theta_hat) -> phi = +1, rt = rt_sign
+      phi_sign = 1
+      if(nsec == 2) then
+        sec_assign(c1 + m) = merge(1, 2, phi_sign > 0)
+      else
+        sec_assign(c1 + m) = merge(1, 3, phi_sign > 0) + merge(0, 1, rt_sign > 0)
+      end if
+      ! c1-m: p1 * sin(m*theta_hat) -> phi = -1, rt = -rt_sign
+      phi_sign = -1
+      if(nsec == 2) then
+        sec_assign(c1 - m) = merge(1, 2, phi_sign > 0)
+      else
+        sec_assign(c1 - m) = merge(1, 3, phi_sign > 0) + merge(0, 1, (-rt_sign) > 0)
+      end if
+    end do
+
+    sec_size = 0
+    do im = 1, n2
+      isec = sec_assign(im)
+      sec_size(isec) = sec_size(isec) + 1
+    end do
+    if(sum(sec_size(1:nsec)) /= n2) then
+      call fatal_error('Error in surface::init: Symmetry sector partition mismatch.')
+    end if
+    sec_start = 1
+    sec_end = 0
+    col = 1
+    do k = 1, nsec
+      if(sec_size(k) > 0) then
+        sec_start(k) = col
+        sec_end(k) = col + sec_size(k) - 1
+        col = sec_end(k) + 1
+      else
+        sec_start(k) = 1
+        sec_end(k) = 0
+      end if
+      sec_pos(k) = sec_start(k)
+    end do
+    do im = 1, n2
+      isec = sec_assign(im)
+      col = sec_pos(isec)
+      col_map(im) = col
+      orig_col(col) = im
+      sec_pos(isec) = col + 1
+    end do
+    deallocate(sec_assign, sec_pos)
 
     ! Precompute symplectic pairing maps once (invariant wrt lambda)
     irow = 1
@@ -795,27 +884,143 @@ module surface
     return
   end subroutine build_gl_panels
 
-  subroutine getrelsingval(lam,sig)
-    ! Calculate the subspace angle sigs(1) and the following singular
-    ! values, if requested (thread-safe via local workspace matrices).
+  function get_num_sectors() result(k)
+    ! Return the number of discrete symmetry sectors (2 or 4).
+    integer :: k
+    k = nsec
+  end function get_num_sectors
+
+  subroutine getrelsingval_sector(lam, isec, sig)
+    ! Compute smallest singular values for symmetry sector isec (1..nsec).
     use linalg, only : subspace_svd
     implicit none
     real(WP), intent(in) :: lam
+    integer, intent(in) :: isec
     real(WP), dimension(:), intent(out) :: sig
     real(WP), dimension(:), allocatable :: sigs, nrms_loc
     real(WP), dimension(:,:), allocatable :: A_loc, B_loc
-    integer :: ns ! the number of singular values to be returned
+    integer :: ns, nk, s1, s2
+
+    if(isec < 1 .or. isec > nsec) then
+      call fatal_error('Error in getrelsingval_sector: Sector index out of range.')
+    end if
+    nk = sec_size(isec)
+    sig = -1.0_wp
+    if(nk == 0) return
+
+    allocate(A_loc(n1, n2), B_loc(2*n1, n2), nrms_loc(n2))
+    call getAB_local(lam, A_loc, B_loc, nrms_loc)
+    s1 = sec_start(isec)
+    s2 = sec_end(isec)
+    ns = min(size(sig), nk)
+    allocate(sigs(ns))
+    call subspace_svd(A_loc(:, s1:s2), B_loc(:, s1:s2), sigs, ns)
+    sig(1:ns) = sigs(1:ns)
+    deallocate(sigs, A_loc, B_loc, nrms_loc)
+    return
+  end subroutine getrelsingval_sector
+
+  subroutine getrelsingval(lam,sig,use_sym)
+    ! Calculate the subspace angle sigs(1) and the following singular
+    ! values, if requested (using discrete symmetry block-diagonalization by default).
+    use linalg, only : subspace_svd
+    use util, only : sort
+    implicit none
+    real(WP), intent(in) :: lam
+    real(WP), dimension(:), intent(out) :: sig
+    logical, intent(in), optional :: use_sym
+    real(WP), dimension(:), allocatable :: sigs, nrms_loc, s_all, s_sorted
+    real(WP), dimension(:,:), allocatable :: A_loc, B_loc
+    integer, dimension(:), allocatable :: ix
+    integer :: ns, k, nk, s1, s2, nsk, ntot, offset
+    logical :: do_sym
+
+    do_sym = .true.
+    if(present(use_sym)) do_sym = use_sym
 
     allocate(A_loc(n1, n2), B_loc(2*n1, n2), nrms_loc(n2))
     call getAB_local(lam, A_loc, B_loc, nrms_loc)
     ns = min(size(sig), n2)
-    allocate(sigs(ns))
-    call subspace_svd(A_loc, B_loc, sigs, ns)
     sig = -1.0_wp
-    sig(1:ns) = sigs(1:ns)
-    deallocate(sigs, A_loc, B_loc, nrms_loc)
+
+    if(.not. do_sym) then
+      allocate(sigs(ns))
+      call subspace_svd(A_loc, B_loc, sigs, ns)
+      sig(1:ns) = sigs(1:ns)
+      deallocate(sigs)
+    else
+      ntot = 0
+      do k = 1, nsec
+        ntot = ntot + min(ns, sec_size(k))
+      end do
+      allocate(s_all(ntot), s_sorted(ntot), ix(ntot))
+      offset = 0
+      do k = 1, nsec
+        nk = sec_size(k)
+        if(nk == 0) cycle
+        s1 = sec_start(k)
+        s2 = sec_end(k)
+        nsk = min(ns, nk)
+        allocate(sigs(nsk))
+        call subspace_svd(A_loc(:, s1:s2), B_loc(:, s1:s2), sigs, nsk)
+        s_all(offset+1:offset+nsk) = sigs(1:nsk)
+        offset = offset + nsk
+        deallocate(sigs)
+      end do
+      call sort(s_all, s_sorted, ix)
+      sig(1:ns) = s_sorted(1:ns)
+      deallocate(s_all, s_sorted, ix)
+    end if
+    deallocate(A_loc, B_loc, nrms_loc)
     return
   end subroutine getrelsingval
+
+  subroutine solve_sector_modes(A_loc, B_loc, nsig, s_out, w_out)
+    ! Compute the nsig smallest singular values and right-singular coefficient
+    ! vectors (in sector-permuted ordering) via sector-by-sector subspace_svd.
+    use linalg, only : subspace_svd, rlinsolve
+    use util, only : sort
+    real(WP), dimension(:,:), intent(in) :: A_loc, B_loc
+    integer, intent(in) :: nsig
+    real(WP), dimension(:), intent(out) :: s_out
+    real(WP), dimension(:,:), intent(out) :: w_out
+
+    real(WP), dimension(:), allocatable :: s_cand, s_sorted, s_k, w_k
+    real(WP), dimension(:,:), allocatable :: w_cand, v_k, R_k
+    integer, dimension(:), allocatable :: ix
+    integer :: ncand, k, nk, s1, s2, nsk, idx, j
+
+    ncand = 0
+    do k = 1, nsec
+      ncand = ncand + min(nsig, sec_size(k))
+    end do
+    allocate(s_cand(ncand), s_sorted(ncand), ix(ncand), w_cand(n2, ncand))
+    w_cand = zero
+    idx = 0
+    do k = 1, nsec
+      nk = sec_size(k)
+      if(nk == 0) cycle
+      s1 = sec_start(k)
+      s2 = sec_end(k)
+      nsk = min(nsig, nk)
+      allocate(s_k(nsk), v_k(nk, nsk), R_k(nk, nk), w_k(nk))
+      call subspace_svd(A_loc(:, s1:s2), B_loc(:, s1:s2), s_k, nsk, v_k, R_k)
+      do j = 1, nsk
+        idx = idx + 1
+        s_cand(idx) = s_k(j)
+        call rlinsolve(R_k, v_k(:, j), w_k)
+        w_cand(s1:s2, idx) = w_k
+      end do
+      deallocate(s_k, v_k, R_k, w_k)
+    end do
+    call sort(s_cand, s_sorted, ix)
+    s_out(1:nsig) = s_sorted(1:nsig)
+    do j = 1, nsig
+      w_out(:, j) = w_cand(:, ix(j))
+    end do
+    deallocate(s_cand, s_sorted, ix, w_cand)
+    return
+  end subroutine solve_sector_modes
 
 subroutine writeevec(lam,sig0,nsig,nouf)
     ! write the eigenvector(s) corresponding to eigenvalue lam into a file
@@ -838,7 +1043,7 @@ subroutine writeevec(lam,sig0,nsig,nouf)
     real(WP) :: err1, deltalam
     real(WP) :: symplform, normconst
     real(WP), dimension(:,:), allocatable :: Rmat, A_loc, B_loc
-    real(WP), dimension(:,:), allocatable :: v,w,sw1,sw2, tildew
+    real(WP), dimension(:,:), allocatable :: v,w,w_orig,sw1,sw2, tildew
     complex(WP), dimension(:,:), allocatable :: cmplxw
     real(WP), dimension(:,:), allocatable :: esu, esv
     real(WP), dimension(:), allocatable :: esigs, wreal, nrms_loc, nrms_tmp
@@ -860,25 +1065,17 @@ subroutine writeevec(lam,sig0,nsig,nouf)
       call fatal_error('Error in writeevec: nsig out of valid range.')
     end if
 
-    allocate(w(n2,nsig))
+    allocate(w(n2,nsig), w_orig(n2,nsig))
     allocate(A_loc(n1,n2), B_loc(2*n1,n2), nrms_loc(n2), nrms_tmp(n2))
 
     call getAB_local(lam, A_loc, B_loc, nrms_loc)
     n12 = n1
     n22 = n2
     nb11 = 2*n1
-    allocate(s(ns))
-    allocate(v(n22,ns))
+    allocate(s(nsig))
     allocate(sw1(nb11,nsig))
     allocate(sw2(nb11,nsig))
-    allocate(Rmat(n22,n22))
-    call subspace_svd(A_loc,B_loc,s,ns,v,Rmat)
-    
-    !Now proceed solving!
-    do j = 1,nsig
-        call rlinsolve(Rmat,v(:,j),w(:,j))
-    end do
-   deallocate(Rmat)
+    call solve_sector_modes(A_loc, B_loc, nsig, s, w)
 
    
     ! time to count how many eigenvalue we have
@@ -959,9 +1156,10 @@ subroutine writeevec(lam,sig0,nsig,nouf)
     end if
     
     !we would like to have that with respect to the original basis (without normalization)        
+    w_orig = zero
     do j = 1,isig
         do im = 1,n2
-         w(im,j) = w(im,j)/nrms_loc(im)
+         w_orig(orig_col(im),j) = w(im,j)/nrms_loc(im)
         end do
     end do
     deallocate(A_loc, B_loc, nrms_loc, nrms_tmp)
@@ -972,7 +1170,7 @@ subroutine writeevec(lam,sig0,nsig,nouf)
 
     ! now translate back to the complex basis
     do j = 1,isig
-     call tocomplex(w(:,j),cmplxw(:,j))
+     call tocomplex(w_orig(:,j),cmplxw(:,j))
     end do
 
     ! save the (right) nsig eigenvectors with singular value smaller than sig0 into the output file
@@ -998,7 +1196,7 @@ subroutine writeevec(lam,sig0,nsig,nouf)
     end if
 
     
-    deallocate(s,v,w,cmplxw,sw1,sw2)
+    deallocate(s,w,w_orig,cmplxw,sw1,sw2)
     return
   end subroutine writeevec
 
@@ -1006,13 +1204,13 @@ subroutine writeevec(lam,sig0,nsig,nouf)
 
   subroutine compute_error(lam, nsig, err_out)
     ! Compute rigorous a posteriori eigenvalue error bounds for lam (thread-safe).
-    use linalg, only : subspace_svd, rlinsolve, norm
+    use linalg, only : norm
     implicit none
     real(WP), intent(in) :: lam
     integer, intent(in) :: nsig
     real(WP), dimension(:), intent(out) :: err_out
 
-    real(WP), dimension(:,:), allocatable :: A_loc, B_loc, Rmat, v, w
+    real(WP), dimension(:,:), allocatable :: A_loc, B_loc, w
     real(WP), dimension(:), allocatable :: s, nrms_loc
     integer :: ns, j
 
@@ -1022,18 +1220,17 @@ subroutine writeevec(lam,sig0,nsig,nouf)
     end if
 
     allocate(A_loc(n1, n2), B_loc(2*n1, n2), nrms_loc(n2))
-    allocate(w(n2, nsig), s(ns), v(n2, ns), Rmat(n2, n2))
+    allocate(w(n2, nsig), s(nsig))
 
     call getAB_local(lam, A_loc, B_loc, nrms_loc)
-    call subspace_svd(A_loc, B_loc, s, ns, v, Rmat)
+    call solve_sector_modes(A_loc, B_loc, nsig, s, w)
 
     do j = 1, nsig
-      call rlinsolve(Rmat, v(:, j), w(:, j))
       err_out(j) = 5.0_wp * (33.0_wp / (LL**2) + 6.0_wp / LL + one) * &
                    norm(matmul(A_loc, w(:, j))) / norm(w(:, j))
     end do
 
-    deallocate(A_loc, B_loc, nrms_loc, w, s, v, Rmat)
+    deallocate(A_loc, B_loc, nrms_loc, w, s)
     return
   end subroutine compute_error
 
@@ -1100,7 +1297,7 @@ subroutine writeerror(lam,sig0,nsig,nouf,fm2)
     real(WP) :: deltalam
     real(WP) :: symplform, normconst
     real(WP), dimension(:,:), allocatable :: Rmat, A_loc, B_loc
-    real(WP), dimension(:,:), allocatable :: sw1,sw2,w, tildew
+    real(WP), dimension(:,:), allocatable :: sw1,sw2,w,w_orig, tildew
     real(WP), dimension(:,:), allocatable :: esu, esv
     real(WP), dimension(:), allocatable :: esigs, nrms_loc, nrms_tmp
     complex(WP), dimension(:,:), allocatable :: cmplxw
@@ -1116,25 +1313,17 @@ subroutine writeerror(lam,sig0,nsig,nouf,fm2)
 
     dl = dl_
 	
-    allocate(w(n2,nsig))
+    allocate(w(n2,nsig), w_orig(n2,nsig))
     allocate(A_loc(n1,n2), B_loc(2*n1,n2), nrms_loc(n2), nrms_tmp(n2))
 
     call getAB_local(lam, A_loc, B_loc, nrms_loc)
     n12 = n1
     n22 = n2
     nb11 = 2*n1
-    allocate(s(ns))
-    allocate(v(n22,ns))
+    allocate(s(nsig))
     allocate(sw1(nb11,nsig))
     allocate(sw2(nb11,nsig))
-    allocate(Rmat(n22,n22))
-    call subspace_svd(A_loc,B_loc,s,ns,v,Rmat)
-    
-    !Now proceed solving!
-    do j = 1,nsig
-        call rlinsolve(Rmat,v(:,j),w(:,j))
-    end do
-   deallocate(Rmat)
+    call solve_sector_modes(A_loc, B_loc, nsig, s, w)
 
   ! time to count how many eigenvalue we have
     isig =0
@@ -1214,9 +1403,10 @@ subroutine writeerror(lam,sig0,nsig,nouf,fm2)
     end if
     
     !we would like to have that with respect to the original basis (without normalization)        
+    w_orig = zero
     do j = 1,isig
         do im = 1,n2
-         w(im,j) = w(im,j)/nrms_loc(im)
+         w_orig(orig_col(im),j) = w(im,j)/nrms_loc(im)
         end do
     end do
     deallocate(A_loc, B_loc, nrms_loc, nrms_tmp)
@@ -1227,7 +1417,7 @@ subroutine writeerror(lam,sig0,nsig,nouf,fm2)
 
     ! now translate back to the complex basis
     do j = 1,isig
-     call tocomplex(w(:,j),cmplxw(:,j))
+     call tocomplex(w_orig(:,j),cmplxw(:,j))
     end do
     
 
@@ -1320,7 +1510,7 @@ subroutine writeerror(lam,sig0,nsig,nouf,fm2)
       end if
     end do
 
-    deallocate(s,v,w,cmplxw,sw1,sw2)
+    deallocate(s,w,w_orig,cmplxw,sw1,sw2)
     deallocate(f_r,dfr_r,dft_r,dfn_r)
     deallocate(f_l,dfr_l,dft_l,dfn_l)
     deallocate(eigf_r,eigf_l)
@@ -1481,27 +1671,27 @@ subroutine setgrid()
           end if
         end do
         if(m == 0) then
-          f_b(:, c0)   = p0(1:nb_2)
-          dfr_b(:, c0) = dp0(1:nb_2)
-          dft_b(:, c0) = zero
-          f_b(:, c1)   = p1(1:nb_2)
-          dfr_b(:, c1) = dp1(1:nb_2)
-          dft_b(:, c1) = zero
+          f_b(:, col_map(c0))   = p0(1:nb_2)
+          dfr_b(:, col_map(c0)) = dp0(1:nb_2)
+          dft_b(:, col_map(c0)) = zero
+          f_b(:, col_map(c1))   = p1(1:nb_2)
+          dfr_b(:, col_map(c1)) = dp1(1:nb_2)
+          dft_b(:, col_map(c1)) = zero
         else
           freq = twopi * real(m, wp) / ell1
-          f_b(:, c0+m)   = p0(1:nb_2) * cos_b(:, m)
-          dfr_b(:, c0+m) = dp0(1:nb_2) * cos_b(:, m)
-          f_b(:, c0-m)   = p0(1:nb_2) * sin_b(:, m)
-          dfr_b(:, c0-m) = dp0(1:nb_2) * sin_b(:, m)
-          dft_b(:, c0+m) = -freq * f_b(:, c0-m)
-          dft_b(:, c0-m) =  freq * f_b(:, c0+m)
+          f_b(:, col_map(c0+m))   = p0(1:nb_2) * cos_b(:, m)
+          dfr_b(:, col_map(c0+m)) = dp0(1:nb_2) * cos_b(:, m)
+          f_b(:, col_map(c0-m))   = p0(1:nb_2) * sin_b(:, m)
+          dfr_b(:, col_map(c0-m)) = dp0(1:nb_2) * sin_b(:, m)
+          dft_b(:, col_map(c0+m)) = -freq * f_b(:, col_map(c0-m))
+          dft_b(:, col_map(c0-m)) =  freq * f_b(:, col_map(c0+m))
 
-          f_b(:, c1+m)   = p1(1:nb_2) * cos_b(:, m)
-          dfr_b(:, c1+m) = dp1(1:nb_2) * cos_b(:, m)
-          f_b(:, c1-m)   = p1(1:nb_2) * sin_b(:, m)
-          dfr_b(:, c1-m) = dp1(1:nb_2) * sin_b(:, m)
-          dft_b(:, c1+m) = -freq * f_b(:, c1-m)
-          dft_b(:, c1-m) =  freq * f_b(:, c1+m)
+          f_b(:, col_map(c1+m))   = p1(1:nb_2) * cos_b(:, m)
+          dfr_b(:, col_map(c1+m)) = dp1(1:nb_2) * cos_b(:, m)
+          f_b(:, col_map(c1-m))   = p1(1:nb_2) * sin_b(:, m)
+          dfr_b(:, col_map(c1-m)) = dp1(1:nb_2) * sin_b(:, m)
+          dft_b(:, col_map(c1+m)) = -freq * f_b(:, col_map(c1-m))
+          dft_b(:, col_map(c1-m)) =  freq * f_b(:, col_map(c1+m))
         end if
       end if
       deallocate(p0, dp0, p1, dp1)
@@ -1652,24 +1842,24 @@ subroutine setgrid()
       nrm1 = sqrt(2.0_wp * ell1 * rad_int)
 
       if(m == 0) then
-        nrms_loc(c0) = nrm0
-        Amatr_loc(:, c0) = Amatr_loc(:, c0) / nrm0
-        Bmatr_loc(:, c0) = Bmatr_loc(:, c0) / nrm0
-        nrms_loc(c1) = nrm1
-        Amatr_loc(:, c1) = Amatr_loc(:, c1) / nrm1
-        Bmatr_loc(:, c1) = Bmatr_loc(:, c1) / nrm1
+        nrms_loc(col_map(c0)) = nrm0
+        Amatr_loc(:, col_map(c0)) = Amatr_loc(:, col_map(c0)) / nrm0
+        Bmatr_loc(:, col_map(c0)) = Bmatr_loc(:, col_map(c0)) / nrm0
+        nrms_loc(col_map(c1)) = nrm1
+        Amatr_loc(:, col_map(c1)) = Amatr_loc(:, col_map(c1)) / nrm1
+        Bmatr_loc(:, col_map(c1)) = Bmatr_loc(:, col_map(c1)) / nrm1
       else
-        nrms_loc(c0+m) = nrm0; nrms_loc(c0-m) = nrm0
-        Amatr_loc(:, c0+m) = Amatr_loc(:, c0+m) / nrm0
-        Amatr_loc(:, c0-m) = Amatr_loc(:, c0-m) / nrm0
-        Bmatr_loc(:, c0+m) = Bmatr_loc(:, c0+m) / nrm0
-        Bmatr_loc(:, c0-m) = Bmatr_loc(:, c0-m) / nrm0
+        nrms_loc(col_map(c0+m)) = nrm0; nrms_loc(col_map(c0-m)) = nrm0
+        Amatr_loc(:, col_map(c0+m)) = Amatr_loc(:, col_map(c0+m)) / nrm0
+        Amatr_loc(:, col_map(c0-m)) = Amatr_loc(:, col_map(c0-m)) / nrm0
+        Bmatr_loc(:, col_map(c0+m)) = Bmatr_loc(:, col_map(c0+m)) / nrm0
+        Bmatr_loc(:, col_map(c0-m)) = Bmatr_loc(:, col_map(c0-m)) / nrm0
 
-        nrms_loc(c1+m) = nrm1; nrms_loc(c1-m) = nrm1
-        Amatr_loc(:, c1+m) = Amatr_loc(:, c1+m) / nrm1
-        Amatr_loc(:, c1-m) = Amatr_loc(:, c1-m) / nrm1
-        Bmatr_loc(:, c1+m) = Bmatr_loc(:, c1+m) / nrm1
-        Bmatr_loc(:, c1-m) = Bmatr_loc(:, c1-m) / nrm1
+        nrms_loc(col_map(c1+m)) = nrm1; nrms_loc(col_map(c1-m)) = nrm1
+        Amatr_loc(:, col_map(c1+m)) = Amatr_loc(:, col_map(c1+m)) / nrm1
+        Amatr_loc(:, col_map(c1-m)) = Amatr_loc(:, col_map(c1-m)) / nrm1
+        Bmatr_loc(:, col_map(c1+m)) = Bmatr_loc(:, col_map(c1+m)) / nrm1
+        Bmatr_loc(:, col_map(c1-m)) = Bmatr_loc(:, col_map(c1-m)) / nrm1
       end if
     end do
 
@@ -1835,6 +2025,7 @@ subroutine tocomplex(x,y)
  complex(WP), dimension(:), intent(out) :: y
 
  integer :: m, j, rj
+ complex(WP) :: phase
  
  do  j= 1,n2
   if(j <= 2*N+1) then
@@ -1844,11 +2035,12 @@ subroutine tocomplex(x,y)
   end if
   rj = j - 2*m
   if (m == 0) then
-   y(j) = cmplx(x(j),0.0_wp)
+   y(j) = cmplx(x(j), zero, WP)
   end if
   if (m>0) then
-   y(j) = cmplx(x(j)/roottwo,x(rj)/roottwo,WP)
-   y(rj) = cmplx(x(j)/roottwo,-x(rj)/roottwo,WP)
+   phase = exp(-iu * pi * tw1 * real(m, wp))
+   y(j)  = cmplx(x(j)/roottwo, -x(rj)/roottwo, WP) * phase
+   y(rj) = conjg(y(j))
   end if
  end do
  end subroutine tocomplex

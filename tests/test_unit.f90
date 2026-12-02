@@ -433,23 +433,42 @@ contains
   end subroutine test_linalg_complex_lapack
 
   subroutine test_surface_bolza_ground_state()
-    use surface, only : init, getrelsingval
+    use surface, only : init, getrelsingval, getrelsingval_sector, get_num_sectors
     real(WP), parameter :: ell1 = 4.8969048953561515800106198272717_wp
     real(WP), parameter :: ell2 = 3.0571418389619963225449123695873_wp
-    real(WP) :: sigs(5), s_ser(5, 8), s_par(5, 8)
+    real(WP) :: sigs(5), sig_full(5), sig_sec(5), s_ser(5, 8), s_par(5, 8)
     real(WP), parameter :: lam_pts(8) = [ &
       3.5_wp, 3.83888725884306_wp, 4.2_wp, 5.35360134118940_wp, &
       6.5_wp, 8.24955481520689_wp, 10.0_wp, 12.5_wp ]
-    integer :: k
+    real(WP), parameter :: lam_cmp(3) = [3.83888725884306_wp, 5.35360134118940_wp, 3.5_wp]
+    integer :: k, j, mult_cnt
 
-    call begin_test('surface: Bolza ground state multiplicity, non-eigenvalue gap, and OpenMP safety')
+    call begin_test('surface: Bolza symmetry sectors, exactness vs full SVD, and OpenMP safety')
     call init(ell1, ell2, ell2, 0.5_wp, one, one, 35, 20, 10, -0.8_wp, 1.0e-12_wp, 1.0e-12_wp, .true.)
+
+    call assert_eq_int(get_num_sectors(), 4, 'Bolza should have 4 symmetry sectors')
 
     call getrelsingval(3.83888725884306_wp, sigs)
     call assert_true(sigs(1) < 1.0e-8_wp, 'sigs(1) not small at lambda_1')
     call assert_true(sigs(2) < 1.0e-8_wp, 'sigs(2) not small at lambda_1')
     call assert_true(sigs(3) < 1.0e-8_wp, 'sigs(3) not small at lambda_1')
     call assert_true(sigs(4) > 0.1_wp, 'sigs(4) unexpectedly small at multiplicity-3 eigenvalue')
+
+    do j = 1, size(lam_cmp)
+      call getrelsingval(lam_cmp(j), sigs, use_sym=.true.)
+      call getrelsingval(lam_cmp(j), sig_full, use_sym=.false.)
+      call assert_near_real(maxval(abs(sigs - sig_full)), zero, 1.0e-11_wp, &
+        'symmetry sector singular values disagree with full SVD')
+    end do
+
+    mult_cnt = 0
+    do k = 1, 4
+      call getrelsingval_sector(3.83888725884306_wp, k, sig_sec)
+      do j = 1, 5
+        if(sig_sec(j) < 1.0e-8_wp) mult_cnt = mult_cnt + 1
+      end do
+    end do
+    call assert_eq_int(mult_cnt, 3, 'sector ground-state eigenvalue count /= 3')
 
     call getrelsingval(3.5_wp, sigs)
     call assert_true(sigs(1) > 0.05_wp, 'non-eigenvalue lambda=3.5 yielded small singular value')

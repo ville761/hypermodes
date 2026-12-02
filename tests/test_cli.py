@@ -190,24 +190,37 @@ atol = 1.0e-10
         for ln in psi_lines[:20]:
             vals = parse_float_tokens(ln)
             self.assertTrue(all(math.isfinite(x) for x in vals))
+        self.assertTrue(
+            any(abs(v) > 1.0e-3 for ln in psi_lines for v in parse_float_tokens(ln)[2:]),
+            "Expected non-zero eigenfunction amplitude in psi.0001",
+        )
 
     def test_twisted_surface_smoke(self):
-        proc, outputs = run_hypermodes(
-            """
-task = 1
+        twist_params = """
 ell1 = 4.896904895356152
 ell2 = 3.057141838961996
 ell3 = 3.057141838961996
 t1 = 0.25
 t2 = 0.3
 t3 = 0.4
-N = 20
-nb1 = 14
-nr = 8
-lam0 = 3.8
-lam1 = 3.9
-dlam1 = 0.05
-bisec = .false.
+"""
+        proc, outputs = run_hypermodes(
+            f"""
+task = 1
+{twist_params}
+N = 25
+nb1 = 16
+nr = 10
+lam0 = 1.5
+lam1 = 6.0
+dlam1 = 0.02
+dlam2 = 0.3
+nsig = 4
+nbi = 7
+sig0 = 0.1
+bisec = .true.
+rtol = 1.0e-12
+atol = 1.0e-12
 """
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
@@ -216,6 +229,46 @@ bisec = .false.
         for ln in sig_lines:
             vals = parse_float_tokens(ln)
             self.assertTrue(all(math.isfinite(x) and x >= 0.0 for x in vals))
+        eig_lines = [ln for ln in outputs["eig.000"].splitlines() if ln.strip()]
+        self.assertTrue(eig_lines, "Expected at least one eigenvalue on twisted surface")
+        eig_vals = parse_float_tokens(eig_lines[0])
+        lam0_found = eig_vals[0]
+        self.assertLess(eig_vals[1], 1.0e-7)
+
+        proc2, out2 = run_hypermodes(
+            f"""
+task = 2
+{twist_params}
+N = 25
+nb1 = 16
+nr = 10
+nsig = 4
+sig0 = 0.1
+rtol = 1.0e-12
+atol = 1.0e-12
+""",
+            extra_files={"eig": f"{lam0_found:.15f}\n"},
+        )
+        self.assertEqual(proc2.returncode, 0, proc2.stderr)
+        self.assertIn("v.0001", out2)
+
+        proc4, out4 = run_hypermodes(
+            f"""
+task = 4
+{twist_params}
+N = 25
+nb1 = 16
+nr = 10
+nsig = 4
+sig0 = 0.1
+rtol = 1.0e-12
+atol = 1.0e-12
+""",
+            extra_files={"eig": f"{lam0_found:.15f}\n"},
+        )
+        self.assertEqual(proc4.returncode, 0, proc4.stderr)
+        err_vals = parse_float_tokens(out4["error_estimates"].splitlines()[0])
+        self.assertLess(err_vals[1], 1.0e-5)
 
     def test_negative_invalid_parameters(self):
         bad_inputs = [
