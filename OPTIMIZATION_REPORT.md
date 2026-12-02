@@ -1,6 +1,6 @@
 # Hypermodes Optimization & Error-Handling Report
 
-This report summarizes the bug fixes, five performance/accuracy optimizations, runtime and numerical error-handling hardening, and the automated test suite implemented across stacked branches off `fa5221d`.
+This report summarizes the bug fixes, performance/accuracy optimizations (including Apple Accelerate tuned BLAS/LAPACK), runtime and numerical error-handling hardening, and the automated test suite implemented across stacked branches off `fa5221d`.
 
 ---
 
@@ -18,11 +18,13 @@ All timings below are full end-to-end `task = 1` runs on the Bolza surface ([tes
 | **Opt #4** (tuned `nb1`) | `gauss-legendre-quadrature` (`9712400`) | `22` | `9.85s` | `3.22x` | Identical to `nb1=30` (15 digits) |
 | **Opt #4** (recommended `nb1`) | `gauss-legendre-quadrature` (`9712400`) | `20` | `9.10s` | `3.49x` | $\le 1 \times 10^{-13}$ vs `nb1=30` |
 | **Opt #5a**: Brent parabolic minimization on $\sigma_1(\lambda)^2$ (1 thread) | `min-finding-load-balance` (`0da4d2b` / `8d404a4`) | `20` | `8.33s` | `3.81x` | $\le 5 \times 10^{-11}$ vs ref ($\le 1 \times 10^{-12}$ on $1\text{–}3$) |
-| **Opt #5b**: + Thread-safe assembly & OpenMP dynamic scheduling (8 threads) | `min-finding-load-balance` (`8d404a4`) | **`20`** | **`1.82s`** | **`17.4x`** | Identical to 1-thread run ($\le 1 \times 10^{-13}$) |
+| **Opt #5b**: + Thread-safe assembly & OpenMP dynamic scheduling (8 threads) | `min-finding-load-balance` (`8d404a4`) | `20` | `1.82s` | `17.4x` | Identical to 1-thread run ($\le 1 \times 10^{-13}$) |
+| **Tuned BLAS/LAPACK** (`-framework Accelerate`, 1 thread) | `apple-accelerate` (`7f0149d`) | `20` | `1.46s` | `21.7x` | $\le 5 \times 10^{-11}$ vs ref ($\le 1 \times 10^{-12}$ on $1\text{–}3$) |
+| **Tuned BLAS/LAPACK** (`-framework Accelerate`, 8 threads) | `apple-accelerate` (`7f0149d`) | **`20`** | **`0.375s`** | **`84.7x`** | Identical to 1-thread run ($\le 1 \times 10^{-13}$) |
 
 > [!NOTE]
 > - All 6 Bolza eigenvalues (`3.838887258843`, `5.353601341189`, `8.24955481520`, `14.7262167878`, `15.0489161333`, `18.6588196273`) and multiplicities (`3, 4, 2, 4, 3, 3`) agree with [test/eig.000](test/eig.000) across every stage, and `task = 2` (eigenvectors), `task = 3` (refinement), `task = 4` (a posteriori error bounds), and `task = 5` (eigenfunction plots) are verified automatically in [tests/test_cli.py](tests/test_cli.py).
-> - With fine stepping (`dlam2 = 0.1`, `1444–1460` scan points on `N = 35, nb1 = 20, nr = 10`), **Opt #5b** cuts wall time from `29.18s` (1 thread) to `6.24s` (8 threads, **4.68$\times$** speedup).
+> - With fine stepping (`dlam2 = 0.1`, `1444–1460` scan points on `N = 35, nb1 = 20, nr = 10`), switching to `-framework Accelerate` cuts wall time from `29.18s` (Reference, 1 thread) / `6.24s` (Reference, 8 threads) down to `5.01s` (1 thread) and **`1.19s`** (8 threads, **24.6$\times$** faster than Reference 1 thread).
 
 ---
 
@@ -79,12 +81,21 @@ Before optimizing, blocking correctness and build issues were resolved:
   - Bolza `task = 1` (`N = 35, nb1 = 20, nr = 10, dlam2 = 0.5`): 1-thread wall time dropped from `9.10s` to `8.329s` (`382` scan pts; refinement evals roughly halved), and 8-thread OpenMP cut wall time to **`1.820s`** (`398` scan pts, **4.58$\times$** parallel speedup; **17.4$\times$** cumulative vs `31.75s`), with matching eigenvalues (`<= 1e-13`).
   - Non-OpenMP compatibility build (`make OPT="-O2 -ffree-line-length-none -DMPI=0" LDFLAGS=""`) compiled cleanly and passed all 9 unit tests.
 
-### 2.7 Automated Test Suite (`3183643`, extended in `0da4d2b` & `8d404a4`)
+### 2.7 Automated Test Suite (`3183643`, extended in `0da4d2b`, `8d404a4`, & `7f0149d`)
 - **What changed** ([tests/test_harness.f90](tests/test_harness.f90), [tests/test_unit.f90](tests/test_unit.f90), [tests/test_cli.py](tests/test_cli.py), [Makefile](Makefile), [.gitignore](.gitignore), [README.md](README.md)):
-  - Added a zero-dependency Fortran test harness + 9 module unit tests (`util::gauss_legendre`, `util::sort`, `util::brent_min_step`, `fermi` coordinates/project/dist, `basis` analytic/`Wronskian`/`ierr`/`fz_both_real`, `linalg::qr0`/`qr_r`/`rlinsolve`, `linalg::subspace_svd` fast and `m1 < n` paths, `surface` Bolza ground-state multiplicity + 8-point serial-vs-OpenMP parity) executed in `mktemp -d` via `make test-unit`.
+  - Added a zero-dependency Fortran test harness + 10 module unit tests (`util::gauss_legendre`, `util::sort`, `util::brent_min_step`, `fermi` coordinates/project/dist, `basis` analytic/`Wronskian`/`ierr`/`fz_both_real`, `linalg::qr0`/`qr_r`/`rlinsolve`, `linalg::subspace_svd` fast and `m1 < n` paths, `linalg` complex LAPACK wrappers `qr0`/`rsvddcmp`/`eigval`/`invmul`, `surface` Bolza ground-state multiplicity + 8-point serial-vs-OpenMP parity) executed in `mktemp -d` via `make test-unit`.
   - Added 9 stdlib-only Python `unittest` integration tests (`make test-cli`) covering `task = 1..5`, twisted surfaces, invalid namelists/parameters, missing/empty eigenvalue files, and `stderr` warnings.
 - **Verification**:
-  - `make clean && make && make test` passes `9 / 9` Fortran unit tests and `9 / 9` Python CLI tests (`4.55s`, down from `15.19s` prior to Opt #5b).
+  - `make clean && make && make test` passes `10 / 10` Fortran unit tests and `9 / 9` Python CLI tests (`1.45s` under Apple Accelerate, down from `4.55s` with Reference LAPACK and `15.19s` before Opt #5b).
+
+### 2.8 Apple Accelerate Tuned BLAS & LAPACK (`7f0149d`)
+- **What changed** ([make.inc](make.inc), [make.inc_accelerate](make.inc_accelerate), [README.md](README.md), [tests/test_unit.f90](tests/test_unit.f90)):
+  - Switched [make.inc](make.inc) from Homebrew Reference LAPACK/BLAS (`-llapack -lblas`) to Apple's tuned Accelerate framework (`-framework Accelerate`), saved [make.inc_accelerate](make.inc_accelerate) alongside [make.inc_homebrew](make.inc_homebrew), and documented both templates in [README.md](README.md).
+  - Added `test_linalg_complex_lapack` in [tests/test_unit.f90](tests/test_unit.f90) verifying `qr0` (`ZGEQRF`/`ZUNGQR`), `rsvddcmp` (`ZGESVD`), `eigval` (`ZHEEV`), and `invmul` (`ZGESV`) against Accelerate.
+- **Verification**:
+  - `otool -L ./hypermodes ./test_unit` confirmed both binaries link only system `/System/Library/Frameworks/Accelerate.framework` (no Homebrew `liblapack`/`libblas`), and `make test` passed all `10` unit tests and all `9` CLI tests (`1.446s`).
+  - Bolza `task = 1` (`N = 35, nb1 = 20, nr = 10, dlam2 = 0.5`): `OMP_NUM_THREADS=1` completed in `1.463s` (`382` scan pts) and `OMP_NUM_THREADS=8` in **`0.375s`** (`398` scan pts, **84.7$\times$** cumulative speedup vs `31.75s`); fine scan `dlam2 = 0.1` completed in `5.013s` (1 thread) / **`1.188s`** (8 threads).
+  - Linking Accelerate also eliminated the `IEEE_INVALID_FLAG` and `IEEE_DIVIDE_BY_ZERO` warnings previously emitted by Reference LAPACK's `DGESDD`, leaving only benign `IEEE_UNDERFLOW_FLAG`.
 
 ---
 
@@ -116,6 +127,5 @@ Because `hypermodes` targets **certified/rigorous spectral computations** (high-
 
 ## 4. Recommended Next Steps
 
-1. **Link tuned BLAS/LAPACK**: switch [make.inc](make.inc) / [make.inc_homebrew](make.inc_homebrew) from Reference LAPACK/BLAS to `-framework Accelerate` (or OpenBLAS) for faster `DGEQRF`/`DGESDD` on larger $N$.
-2. **Exploit discrete symmetries (Opt #6)**: split the basis by the hyperelliptic involution (and reflection symmetries when $\tau_i \in \{0, \frac{1}{2}\}$) as outlined in [ARCHITECTURE.md](ARCHITECTURE.md#L120-L122).
-3. **Generalize to genus $g \ge 3$** using the multi-chart `surface_t` / `chart_t` / `seam_t` architecture outlined in [ARCHITECTURE.md](ARCHITECTURE.md#L140-L196).
+1. **Exploit discrete symmetries (Opt #6)**: split the basis by the hyperelliptic involution (and reflection symmetries when $\tau_i \in \{0, \frac{1}{2}\}$) as outlined in [ARCHITECTURE.md](ARCHITECTURE.md#L120-L122).
+2. **Generalize to genus $g \ge 3$** using the multi-chart `surface_t` / `chart_t` / `seam_t` architecture outlined in [ARCHITECTURE.md](ARCHITECTURE.md#L140-L196).
