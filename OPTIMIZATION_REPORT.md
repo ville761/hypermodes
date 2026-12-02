@@ -1,6 +1,6 @@
 # Hypermodes Optimization & Error-Handling Report
 
-This report summarizes the bug fixes, performance/accuracy optimizations (including Apple Accelerate tuned BLAS/LAPACK), runtime and numerical error-handling hardening, and the automated test suite implemented across stacked branches off `fa5221d`.
+This report summarizes the bug fixes, all six performance/accuracy optimizations (plus Apple Accelerate tuned BLAS/LAPACK), runtime and numerical error-handling hardening, and the automated test suite implemented across stacked branches off `fa5221d`.
 
 ---
 
@@ -20,11 +20,13 @@ All timings below are full end-to-end `task = 1` runs on the Bolza surface ([tes
 | **Opt #5a**: Brent parabolic minimization on $\sigma_1(\lambda)^2$ (1 thread) | `min-finding-load-balance` (`0da4d2b` / `8d404a4`) | `20` | `8.33s` | `3.81x` | $\le 5 \times 10^{-11}$ vs ref ($\le 1 \times 10^{-12}$ on $1\text{–}3$) |
 | **Opt #5b**: + Thread-safe assembly & OpenMP dynamic scheduling (8 threads) | `min-finding-load-balance` (`8d404a4`) | `20` | `1.82s` | `17.4x` | Identical to 1-thread run ($\le 1 \times 10^{-13}$) |
 | **Tuned BLAS/LAPACK** (`-framework Accelerate`, 1 thread) | `apple-accelerate` (`7f0149d`) | `20` | `1.46s` | `21.7x` | $\le 5 \times 10^{-11}$ vs ref ($\le 1 \times 10^{-12}$ on $1\text{–}3$) |
-| **Tuned BLAS/LAPACK** (`-framework Accelerate`, 8 threads) | `apple-accelerate` (`7f0149d`) | **`20`** | **`0.375s`** | **`84.7x`** | Identical to 1-thread run ($\le 1 \times 10^{-13}$) |
+| **Tuned BLAS/LAPACK** (`-framework Accelerate`, 8 threads) | `apple-accelerate` (`7f0149d`) | `20` | `0.375s` | `84.7x` | Identical to 1-thread run ($\le 1 \times 10^{-13}$) |
+| **Opt #6**: Discrete symmetry sectors (4 sectors, 1 thread) | `discrete-symmetries` (`e967a36`) | `20` | `0.853s` | `37.2x` | $\le 5 \times 10^{-11}$ vs ref ($\le 1 \times 10^{-12}$ on $1\text{–}3$) |
+| **Opt #6**: Discrete symmetry sectors (4 sectors, 8 threads) | `discrete-symmetries` (`e967a36`) | **`20`** | **`0.209s`** | **`151.9x`** | Identical to 1-thread run ($\le 1 \times 10^{-13}$) |
 
 > [!NOTE]
 > - All 6 Bolza eigenvalues (`3.838887258843`, `5.353601341189`, `8.24955481520`, `14.7262167878`, `15.0489161333`, `18.6588196273`) and multiplicities (`3, 4, 2, 4, 3, 3`) agree with [test/eig.000](test/eig.000) across every stage, and `task = 2` (eigenvectors), `task = 3` (refinement), `task = 4` (a posteriori error bounds), and `task = 5` (eigenfunction plots) are verified automatically in [tests/test_cli.py](tests/test_cli.py).
-> - With fine stepping (`dlam2 = 0.1`, `1444–1460` scan points on `N = 35, nb1 = 20, nr = 10`), switching to `-framework Accelerate` cuts wall time from `29.18s` (Reference, 1 thread) / `6.24s` (Reference, 8 threads) down to `5.01s` (1 thread) and **`1.19s`** (8 threads, **24.6$\times$** faster than Reference 1 thread).
+> - With fine stepping (`dlam2 = 0.1`, `1444–1460` scan points on `N = 35, nb1 = 20, nr = 10`), **Opt #6** reduces wall time further to `2.967s` (1 thread) and **`0.678s`** (8 threads, **43.0$\times$** faster than Reference LAPACK 1 thread `29.18s`).
 
 ---
 
@@ -97,6 +99,15 @@ Before optimizing, blocking correctness and build issues were resolved:
   - Bolza `task = 1` (`N = 35, nb1 = 20, nr = 10, dlam2 = 0.5`): `OMP_NUM_THREADS=1` completed in `1.463s` (`382` scan pts) and `OMP_NUM_THREADS=8` in **`0.375s`** (`398` scan pts, **84.7$\times$** cumulative speedup vs `31.75s`); fine scan `dlam2 = 0.1` completed in `5.013s` (1 thread) / **`1.188s`** (8 threads).
   - Linking Accelerate also eliminated the `IEEE_INVALID_FLAG` and `IEEE_DIVIDE_BY_ZERO` warnings previously emitted by Reference LAPACK's `DGESDD`, leaving only benign `IEEE_UNDERFLOW_FLAG`.
 
+### 2.9 Optimization #6: Discrete Symmetry Sector Decomposition (`e967a36`)
+- **What changed** ([surface.f90](surface.f90), [tests/test_unit.f90](tests/test_unit.f90), [tests/test_cli.py](tests/test_cli.py)):
+  - Rewrote the real cylinder angle symmetrically as $\hat{\theta}_R = \frac{2\pi}{\ell_1}t_r - \pi\tau_1$, $\hat{\theta}_L = \frac{2\pi}{\ell_1}t_l + \pi\tau_1$ in `surface::init` so every genus-2 surface decomposes into **2 exact hyperelliptic sectors** under $\Phi: (r, \hat{\theta}) \mapsto (-r, -\hat{\theta})$ (`nsec = 2`), and surfaces with $2\tau_i \in \mathbb{Z}$ decompose further under reflection $R_t$ into **4 exact $\mathbb{Z}_2 \times \mathbb{Z}_2$ sectors** (`nsec = 4`).
+  - Stored basis columns contiguously by sector (`col_map`, `orig_col`, `sec_start`, `sec_end`, `sec_size`), exported `get_num_sectors` and `getrelsingval_sector`, added optional `use_sym` to `getrelsingval`, updated `compute_error`, `writeevec`, and `plot` to solve sector-by-sector via shared `solve_sector_modes`, and updated `tocomplex` with the exact $e^{-im\pi\tau_1}$ phase shift.
+- **Verification**:
+  - `make clean && make && make test` passes `10 / 10` Fortran unit tests (including `test_surface_bolza_ground_state` verifying `get_num_sectors() == 4`, `< 1e-11` agreement against `use_sym = .false.`, and multiplicity-3 splitting across sectors) and `9 / 9` Python CLI tests in **`1.092s`** (including end-to-end `task = 1, 2, 4` on a non-symmetric 2-sector twisted surface `t1 = 0.25, t2 = 0.3, t3 = 0.4` and non-trivial amplitude in `psi.0001`).
+  - Standalone `nsec = 2` twisted-surface probe (`ell1 != ell2 != ell3`, `t1 = 0.27, t2 = 0.13, t3 = 0.37, N = 30`) matched `use_sym = .true.` vs `.false.` across all 6 singular values to `6.22e-15` at $\lambda = 3.0$ and `9.16e-15` at $\lambda = 5.5$.
+  - Bolza `task = 1` (`N = 35, nb1 = 20, nr = 10, dlam2 = 0.5`): `OMP_NUM_THREADS=1` completed in `0.853s` (`382` scan pts) and `OMP_NUM_THREADS=8` in **`0.209s`** (`398` scan pts, **151.9$\times$** cumulative speedup vs `31.75s`); fine scan `dlam2 = 0.1` completed in `2.967s` (1 thread) / **`0.678s`** (8 threads); `N = 70` (20 single-thread evals) dropped from `0.324s` (`use_sym = .false.`) to `0.226s` (`use_sym = .true.`, `maxdiff = 6.22e-11`).
+
 ---
 
 ## 3. Error Handling & Numerical Error Control Audit
@@ -127,5 +138,4 @@ Because `hypermodes` targets **certified/rigorous spectral computations** (high-
 
 ## 4. Recommended Next Steps
 
-1. **Exploit discrete symmetries (Opt #6)**: split the basis by the hyperelliptic involution (and reflection symmetries when $\tau_i \in \{0, \frac{1}{2}\}$) as outlined in [ARCHITECTURE.md](ARCHITECTURE.md#L120-L122).
-2. **Generalize to genus $g \ge 3$** using the multi-chart `surface_t` / `chart_t` / `seam_t` architecture outlined in [ARCHITECTURE.md](ARCHITECTURE.md#L140-L196).
+1. **Generalize to genus $g \ge 3$** using the multi-chart `surface_t` / `chart_t` / `seam_t` architecture outlined in [ARCHITECTURE.md](ARCHITECTURE.md#L140-L196).
