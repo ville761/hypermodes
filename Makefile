@@ -16,7 +16,7 @@ OBJS	=  params.o util.o basis.o surface.o main.o fermi.o $(LINALG_OBJ) tasks.o
 TEST_TARGET	= test_unit$(EXEEXT)
 TEST_OBJS	= params.o util.o basis.o surface.o fermi.o $(LINALG_OBJ) tests/test_harness.o tests/test_unit.o
 
-.PHONY: all test test-unit test-cli clean
+.PHONY: all test test-unit test-cli test-bolza clean
 
 all:	$(OBJS)
 	$(FC) $(LDFLAGS) -o $(TARGET) $(OBJS) $(LIBS)
@@ -29,6 +29,9 @@ test-unit: $(TEST_TARGET)
 
 test-cli: $(TARGET)
 	python3 -B -m unittest discover -s tests -p "test_*.py" -v
+
+test-bolza: $(TARGET)
+	python3 -B -m unittest tests/bolza_reference_check.py -v
 
 test: test-unit test-cli
 

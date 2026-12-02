@@ -34,6 +34,7 @@ You can also run either layer independently:
 
 - `make test-unit` — compiles and runs the Fortran module unit test executable `test_unit` ([tests/test_unit.f90](tests/test_unit.f90)) inside an isolated temporary directory.
 - `make test-cli` — builds `hypermodes` and runs `python3 -m unittest` on [tests/test_cli.py](tests/test_cli.py), covering `task = 1..5`, twisted surfaces, error handling, and `stderr` warnings.
+- `make test-bolza` — opt-in extended reference validation ([tests/bolza_reference_check.py](tests/bolza_reference_check.py)) that computes the first 33 distinct nonzero eigenvalues (99 modes, up to $\lambda \approx 101$) of the Bolza surface and checks both eigenvalues (within the ~`0.1%` finite-element discretization accuracy of the reference table) and exact multiplicities against [test/bolza_eigen.dat](test/bolza_eigen.dat) (Joseph 2021, `arXiv:2108.11825`). Excluded from `make test` so routine checks stay fast.
 
 ## Description
 
