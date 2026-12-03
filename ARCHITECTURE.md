@@ -6,21 +6,21 @@ This document analyzes the architecture, mathematical algorithms, numerical bott
 
 ## 1. Architecture & Module Map
 
-The codebase (~4,500 LOC excluding bundled `ODEPACK`) has a procedural/module-state design built around a single genus-2 surface:
+`hypermodes` uses a modular Fortran 90/95 design supporting both a fast symmetry-sector legacy genus-2 path and a general multi-chart domain decomposition engine for closed hyperbolic surfaces of arbitrary genus $g \ge 2$ (`MAX_GENUS = 20`):
 
 | File | Responsibility |
 | :--- | :--- |
-| [params.f90](params.f90) | Defines working precision `WP = kind(1.0D0)` and mathematical/machine constants (`pi`, `twopi`, `eps`, `prec`). |
-| [main.F90](main.F90) | Parses the `input` namelist from `input.dat`, applies Peter Buser's twist convention (`t2 -> 1 - t2`, `t3 -> 1 - t3`), and dispatches to `task1`–`task5`. Coarse-grained MPI (`#if MPI==1`) exists only in `task1`, dividing $[\lambda_0, \lambda_1]$ evenly across ranks. |
-| [tasks.f90](tasks.f90) | Workflow drivers: `task1` (adaptive spectral scan + bisection/regula-falsi), `task2` (Fourier coefficients of eigenvectors), `task3` (refining a candidate list), `task4` (a posteriori error bounds), `task5` (evaluating eigenfunctions on a Euclidean grid). |
-| [surface.f90](surface.f90) | Monolithic core (1,852 lines). Holds **module-level global state** for one genus-2 surface: Fenchel–Nielsen parameters, 12-gon boundary points/normals/tangents, segment index maps (`izb2`, `izb3`, `izbi`, `izbir`), matrices `Amat`/`Bmat`/`Amatr`/`Bmatr`, symplectic maps `sympl`/`dsympl`, and plotting grid state. |
-| [basis.f90](basis.f90) | Evaluates hyperbolic cylinder basis functions and derivatives in Fermi coordinates $(r = \sinh \rho, t)$ by integrating the radial ODE with `DLSODA` (`ODEPACK`). |
-| [fermi.f90](fermi.f90) | Upper half-plane $\mathbb{H}$ geometry: `rect2fermi`, `fermi2rect`, `jacobi`, `vect2fermi`, `dderiv`, `dist`, `motion`, `move`, `project`, `unproject`. |
-| [linalg.f90](linalg.f90) | LAPACK wrappers (`DGEQRF`/`DORGQR`, `DGESVD`, `ZGEQRF`/`ZUNGQR`, `ZGESVD`, `ZGESDD`, `ZHEEV`, `ZGEEV`, `ZGESV`) and custom `rlinsolve`/`norm`/`gramschmidt`. |
-| [linalg_nolapack.f90](linalg_nolapack.f90) | Pure-Fortran linear algebra fallback used on Windows or for quadruple precision (`ifort -double-size 128`). |
-| [util.f90](util.f90) | Shell sort (`sort`), cubic spline interpolation/quadrature (`spline`, `fderiv`), `acosh`, `asinh`, `linspace`, `polyfit`. |
-| [Makefile](Makefile) & `make.inc*` | Build rules linking `ODEPACK/odepack.a` and BLAS/LAPACK ([make.inc](make.inc), [make.inc_homebrew](make.inc_homebrew), [make.inc_gfortran](make.inc_gfortran), [make.inc_ifort](make.inc_ifort), [make.inc_g95](make.inc_g95)). |
-| [test/](test/) | Bolza surface reference configuration ([test/input.dat](test/input.dat), [test/domain.dat](test/domain.dat), [test/hexagon.out](test/hexagon.out), [test/eig.000](test/eig.000), [test/sig.000](test/sig.000)). |
+| [params.f90](params.f90) | Defines working precision `WP`, `LAPACK_INT`, mathematical/machine constants, `fatal_error`, and higher-genus bounds (`MAX_GENUS = 20`, `MAX_PANTS = 38`, `MAX_CUFFS = 57`). |
+| [main.F90](main.F90) | Parses `&input` from `input.dat` (including optional `genus`, `ell`, `twist`, `pants`, `chart_mode`), checks symmetry sectors / validates inputs, and dispatches to `task1`–`task5` (with MPI interval splitting in `task1`). |
+| [tasks.f90](tasks.f90) | Workflow drivers: `task1` (adaptive spectral scan + Brent refinement up to `nsmax = 64`), `task2` (Fourier coefficients of eigenvectors), `task3` (list refinement), `task4` (a posteriori error bounds), `task5` (eigenfunction grid evaluation). |
+| [surface.f90](surface.f90) | Surface geometry, basis assembly, and spectral linear algebra. Generic `init` dispatches to `init_legacy` (genus-2 symmetry-sector fast path) or `init_general` (Option A & B multi-chart engine using `surface_t`, `pants_geom_t`, `cuff_t`, `chart_t`, `seam_t`, `grid_chunk_t`). |
+| [basis.f90](basis.f90) | Order-$P$ adaptive Taylor series radial solver in Fermi coordinate $r = \sinh \rho$: `rfun1` (parity-split legacy) and `rfun_chart_modes` (directional outward/inward + twice-iterated $2\times 2$ $L^2(C_k)$ Gram–Schmidt for one- or two-sided cylinder charts). |
+| [fermi.f90](fermi.f90) | Upper half-plane $\mathbb{H}$ geometry: `rect2fermi`, `fermi2rect`, `vect2fermi`, `dderiv`, `dist`, `motion`, `move`, `project`, `unproject`. |
+| [linalg.f90](linalg.f90) | LAPACK wrappers (`subspace_svd` / `subspace_svd_rb` via $2n_2 \times n_2$ QR + `DGESDD`, `qr_r`, `qr0`, `rsvddcmp`, `eigval`, `invmul`, `rlinsolve`) and OpenMP-safe workspace management. |
+| [linalg_nolapack.f90](linalg_nolapack.f90) | Pure-Fortran linear algebra fallback implementing matching interfaces (`qr_r`, `subspace_svd`, `subspace_svd_rb`, etc.) for non-LAPACK or quad-precision builds. |
+| [util.f90](util.f90) | Gauss–Legendre quadrature (`gauss_legendre`), shell sort (`sort`), `brent_min_step`, `acosh`, `asinh`, `angle`, and interpolation helpers. |
+| [Makefile](Makefile) & `make.inc*` | Build rules linking LAPACK/BLAS ([make.inc](make.inc), [make.inc_accelerate](make.inc_accelerate), [make.inc_homebrew](make.inc_homebrew)), plus test targets `test`, `test-unit`, `test-cli`, `test-bolza`, `test-klein`, `test-bring`. |
+| [test/](test/) & [tests/](tests/) | Reference eigenvalue tables ([test/bolza_eigen.dat](test/bolza_eigen.dat), [test/klein_quartic_eigen.dat](test/klein_quartic_eigen.dat), [test/bring_eigen.dat](test/bring_eigen.dat)), sample inputs ([test/bolza_input.dat](test/bolza_input.dat), [test/klein_quartic_input.dat](test/klein_quartic_input.dat), [test/bring_input.dat](test/bring_input.dat), [test/buser_g8_s1_input.dat](test/buser_g8_s1_input.dat), [test/buser_g8_s2_input.dat](test/buser_g8_s2_input.dat)), and automated unit/CLI/reference tests. |
 
 ### Execution Flow (`task1`–`task5`)
 
@@ -148,49 +148,44 @@ The current code relies on a coincidence of the genus-2 "theta" graph: there are
 - A single cylinder cannot cover more than two adjacent pants without self-overlap or exponentially large $r = \sinh \rho$ (causing radial modes $F_m(r)$ to blow up and destroying matrix conditioning).
 - Likewise, a single geodesic disk on a $4g$-gon fundamental domain has circumradius $\ge \operatorname{arcosh}(2g - 1) \sim \log(4g)$, which also becomes poorly conditioned as $g$ grows or cuffs stretch.
 
-### 5.2 Multi-Chart Domain Decomposition (DDM-MPS)
-The natural generalization that preserves the subspace-angle criterion, Green's formula normalization, and rigorous error estimates is a **multi-chart domain decomposition** into $K$ local charts $\Omega_1, \dots, \Omega_K$ of bounded diameter, enforcing $C^1$ continuity across all gluing seams:
+### 5.2 Implemented Multi-Chart Domain Decomposition (Options A & B)
+Multi-chart generalization is implemented in [surface.f90](surface.f90) (`init_general`, `assemble_multi_chart`, `solve_multi_modes`) alongside directional radial bases in [basis.f90](basis.f90) and block-compressed SVD in [linalg.f90](linalg.f90):
 
-| Chart Strategy | # Charts $K$ | Local Basis per Chart | Tradeoffs |
-| :--- | :---: | :--- | :--- |
-| **A. One cylinder per pair of pants** | $2g - 2$ | Cylinder $(F_m^\pm(r) e^{2\pi i m t / \ell_{\text{ref}}})$, $2(2N_k + 1)$ modes | Works for **all** pants graphs (including self-glued handles/bridges). Directly reuses `basis.f90`. Choose each pants' longest cuff as $\ell_{\text{ref}}$ to minimize $r_{\max}$. |
-| **B. Paired-pants cylinders** | $g - 1$ (bridgeless) | Cylinder spanning 2 pants across a shared cuff | Halves chart count and **reduces identically to the current genus-2 code** at $g = 2$. Unpaired pants (on bridges) fall back to Option A. |
-| **C. One geodesic disk per hexagon** | $4g - 4$ | Polar conical modes $P_{-1/2 + i\kappa}^{|m|}(\cosh\rho) e^{im\theta}$, $2N_k + 1$ modes | Smallest $\rho_{\max}$ per chart (hexagon circumradius $\ll$ octagon $r$-span) and no internal pants seam. Can be paired with cylinder collar charts when any cuff is thin ($\ell_c \ll 1$). |
+| Chart Strategy | # Charts $K$ | Implemented Behavior |
+| :--- | :---: | :--- |
+| **Option A (`chart_mode = 1`)** | $2g - 2$ | One one-sided cylinder chart ($r_{\min} = 0$, longest local cuff placed in slot 1 as $\ell_{\text{ref}}$) per pair of pants. Handles arbitrary cubic multigraphs including self-glued handles and bridges. |
+| **Option B (`chart_mode = 2`)** | $g - 1$ (bridgeless) | Greedy descending-length matching over non-self-loop cuffs pairs adjacent pants $(p_R, p_L)$ across a shared cuff into a two-sided cylinder chart on $[-r_c, r_c]$; any remaining unpaired or self-looped pants fall back cleanly to Option A charts. |
+| **Option C (Future / Optional)** | $4g - 4$ | Geodesic-disk hexagon charts with conical modes paired to collar cylinder charts for extreme thin cuffs ($\ell_c \ll 1$). |
 
-**Recommended path**: Implement **Option A** first (with optional **Option B** pairing) because it reuses the existing Fermi-coordinate + radial-ODE infrastructure and handles arbitrary 3-regular pants graphs uniformly. Option C can be added later as a second chart type under the same seam-gluing interface for extreme thin-cuff or high-$g$ regimes.
+Key algorithmic details in the implemented multi-chart solver:
+1. **Directional radial basis (`basis::rfun_chart_modes`)**: Integrates the radial ODE outward ($[0, r_{\max}]$) and, when `r_min < 0`, backward ($[r_{\min}, 0]$) via `rfun_interval_taylor` with adaptive `1.0e-50`/`1.0e50` rescaling at `1.0e+-60` thresholds, then orthonormalizes $(F_m^{(1)}, F_m^{(2)})$ over the chart's collar quadrature $C_k$ (`[-rc, 0] U [0, rc]` for paired charts, `[0, rc]` for Option A) using twice-iterated $2 \times 2$ $L^2(C_k)$ Gram–Schmidt. Because Option A leaves the $r = 0$ cuff discretized over its full $[0, \ell_{\text{ref}}]$ period, Option A requires `nb1 > N` (versus `nb1 > N/2` for legacy and pure Option B).
+2. **Option B $\operatorname{PSL}(2, \mathbb{R})$ chart pairing (`apply_left_half_transform`)**: On paired charts, the shared cuff sits in local slot 1 (`r = 0`) of both `pants_r` and `pants_l`, and is omitted from the discretized seam list. All boundary points and `(r, t)` derivative vectors belonging to `pants_l` undergo $z \mapsto -e^\delta / z$ ($\delta = (\tau_{\text{ref}} - \tfrac{1}{2})\ell_{\text{ref}}$, $r \mapsto -r$, $t \mapsto -t + \delta$, $(n_r, n_t) \mapsto (-n_r, -n_t)$) before entering the shared chart, while `scan_pants_grid_half` / `setgrid_multi` sample both halves uniformly for `task = 5`.
+3. **Canonical seam gluing & topology validation (`validate_and_build_topology`)**: Each pair of pants uses cyclic counterclockwise local cuff order; internal `b`-seams reflect via `reflect_unit_circle`, and external cuffs glue front-to-front with $s_2 \equiv \tfrac{\ell_c}{2} - \tau_c \ell_c - s_1 \pmod{\ell_c}$. Incidence counts (`2` per cuff), index bounds, and BFS connectedness across pants are enforced at `init_general`.
 
-### 5.3 Linear Algebra Scaling with Genus $g$
+### 5.3 Linear Algebra Scaling, Green's Identity & Error Bounds
 With $K$ charts and $N_{\text{col}} = \sum_{k=1}^K n_{2,k} = O(gN)$ columns:
 
-1. **Block-diagonal $B$ and pre-compression**:
-   Since boundary data of chart $k$ depends only on its own coefficients $c^{(k)}$, $B = \operatorname{blkdiag}(B_1, \dots, B_K)$ is strictly block-diagonal. Each $B_k$ can be QR-factored **independently in parallel**: $B_k = Q_{B,k} R_{B,k}$ ($O(g)$ cost). Setting $\tilde{c}_k = R_{B,k} c^{(k)}$ gives $\|B c\|_2 = \|\tilde{c}\|_2$, and the subspace-angle singular values satisfy the exact identity
+1. **Block-diagonal $B$ and pre-compression (`linalg::subspace_svd_rb`)**:
+   Each chart $k$ computes its own $B_k = Q_{B,k} R_{B,k}$ via `qr_r` into the block diagonal of `RB_loc`. Stacking $\begin{pmatrix} R_A \\ R_B \end{pmatrix}$ in `subspace_svd_rb` and running $2N_{\text{col}} \times N_{\text{col}}$ QR + `DGESDD` yields exact $\sigma_j(Q_1)$ and singular vectors without materializing large $Q$ factors. (Sparse iterative solvers using $A\,\operatorname{blkdiag}(R_{B,k}^{-1})$ remain a natural future Phase 5 extension for much larger $N_{\text{col}} \gg 1000$.)
+2. **Global Green's formula normalization (`compute_orthonormal_modes_multi`)**:
+   Summing the outward normal/Dirichlet traces across all discretized seams $\sum_s \int_s \left( -u_1 \partial_\lambda \partial_{n_2} v_2 + \partial_{n_1} u_1 \partial_\lambda v_2 \right) ds$ (equivalently summing each closed $\partial \Omega_k$ boundary because outward normals and tangents on glued sides are opposite) produces the exact global $L^2(\Sigma_g)$ Gram matrix for `task = 2` and `task = 5`.
+3. **Error estimates (`compute_error_multi`) & spectral density**:
+   Disjoint collar normalization $C_k \subset \Omega_k$ preserves $\|u\|_{L^2(\Sigma_g)}^2 \ge \sum_k \|u_k\|_{L^2(C_k)}^2$, using global minimum side separation $L = \min_k L_k$. Up to `nsmax = 64` singular values are tracked to handle high-symmetry degeneracies and clustered modes.
 
-   $$\sigma_j(Q_1) = \frac{\tilde{\sigma}_j}{\sqrt{1 + \tilde{\sigma}_j^2}}, \qquad \text{where } \tilde{\sigma}_j = \sigma_j\!\left(A \, \operatorname{blkdiag}\!\left(R_{B,1}^{-1}, \dots, R_{B,K}^{-1}\right)\right).$$
+### 5.4 Implemented Fortran Derived Types
+Multi-chart state lives inside `surface_t` in [surface.f90](surface.f90):
 
-   - For moderate genus ($g = 3, 4$, $N_{\text{col}} \lesssim 1000$), stacking $\begin{pmatrix} R_A \\ \operatorname{blkdiag}(R_{B,k}) \end{pmatrix}$ in dense LAPACK (`DGESDD`) is simple and avoids inverting $R_{B,k}$.
-   - For larger genus ($g \ge 5$), $\tilde{A} = A\,\operatorname{blkdiag}(R_{B,k}^{-1})$ remains **block-sparse** (each seam couples at most 2 charts), enabling iterative smallest-singular-value solvers (`ARPACK` / Lanczos / `LOBPCG` on $\tilde{A}^T \tilde{A}$).
+- `pants_geom_t`: cuff IDs, local permutation (`perm`, `inv_perm`), sorted cuff lengths `L_abc(1:3)`, right-angled hexagon parameters `(a, b, c)`, geometry (`centres`, `corners`, `radii`, `sides`), `chart_id`, and `is_left_half`.
+- `cuff_t`: `length`, `twist`, endpoints `pants_id(1:2)`, `slot_id(1:2)`, and `is_paired_axis`.
+- `chart_t`: `pants_r`, `pants_l`, `paired_cuff`, `is_paired`, `ell_ref`, `tau_ref`, `N_k`, `n2`, column range `(col_start, col_end)`, boundary coordinates `(zb, rb, tb, normals_rt, tangents_rt)`, two- or one-sided collar quadrature `(rp, wrp, rs_all, ix_all)`, and Fourier tables `(cos_b, sin_b)`.
+- `seam_t`: `(chart1, chart2, npts, a_row_start, idx1, idx2, b_row1, b_row2, sqrt_w)` representing both internal `b`-seams and non-axis cuff seams identically.
+- `surface_t` & `grid_chunk_t`: container for topology/geometry and side-by-side upper-half-plane plotting grids (`multi_grid(:)`).
+- Legacy genus-2 compatibility is preserved seamlessly through the generic `interface init` overloading `init_legacy` and `init_general`.
 
-2. **Green's formula normalization (`task2`, `task5`)**:
-   Summing the boundary symplectic form over all $K$ chart boundaries gives the exact global $L^2(\Sigma_g)$ inner product:
-   $$\langle u, v \rangle_{L^2(\Sigma_g)} = \sum_{k=1}^{K} \int_{\partial \Omega_k} \left(u_k \partial_\lambda \partial_{n_k} v_k - \partial_{n_k} u_k \partial_\lambda v_k\right) ds.$$
-
-3. **Error estimates (`task4`)**:
-   Each chart $k$ normalizes its columns on an inscribed collar/disk $C_k \subset \Omega_k$. Because the $C_k$ are disjoint, $\sum_k \|u_k\|_{L^2(C_k)}^2 \le \|u\|_{L^2(\Sigma_g)}^2$, and the quasimode bound remains valid using $L = \min_k L_k$.
-
-4. **Spectral density (`task1`)**:
-   By Weyl's law, $N(\lambda) \sim (g - 1)\lambda$, so mean level spacing scales as $1/(g - 1)$. `dlam1` should scale proportionally as $1/(g-1)$, `nsig` should increase, and tracking $\sigma_1, \dots, \sigma_k$ (not only $\sigma_1$) helps avoid missing clustered eigenvalues.
-
-### 5.4 Proposed Fortran Derived-Type Refactor
-Replace the global arrays in [surface.f90](surface.f90) with explicit data structures:
-
-- `cuff_t`: `length`, `twist`, endpoints `(pants1, slot1)`, `(pants2, slot2)`, orientation flag.
-- `chart_t`: hexagon geometry (closed-form, no bisection), reference cuff $\ell_{\text{ref}}$, mode cutoff `N_k`, column range `(col_start, col_end)`, local Fermi evaluation points, and normalization quadrature points.
-- `seam_t`: `(chart1, chart2, npts, idx1, idx2, normals1, normals2, tangents1, tangents2, sqrt_w, sign_tan)`. Both internal pants seams and inter-pants cuff seams use this single representation.
-- `surface_t`: `g`, `cuffs(:)`, `charts(:)`, `seams(:)`.
-
-Extend `input.dat` to accept `g`, the $3g - 3$ `(ell, twist)` pairs, and the $2g - 2$ pants-to-cuff connectivity triples (keeping a genus-2 default shortcut for backward compatibility).
-
-### 5.5 Validation Milestones
-1. **Genus-2 consistency**: Reproduce [test/eig.000](test/eig.000) for the Bolza surface using both a 1-chart paired setup and a 2-chart per-pants setup.
-2. **Self-glued handle test**: Test a genus-2 **dumbbell** pants decomposition (two pants connected by 1 cuff, each with 1 self-glued handle) against an isometric theta-graph realization.
-3. **Genus-3 benchmark**: Validate on the **Klein quartic** ($g = 3$), comparing against published low-lying eigenvalues (e.g., $\lambda_1 \approx 2.6779$, multiplicity 8).
+### 5.5 Validation Coverage
+All milestones below are automated and passing on branch `higher-genus`:
+1. **Genus-2 Bolza consistency (`Option A` & `Option B` vs legacy)**: Reproduces Bolza eigenvalues ($\lambda_1 \approx 3.838887$, mult 3; $\lambda_2 \approx 5.353601$, mult 4) and OpenMP determinism in [tests/test_unit.f90](tests/test_unit.f90) and [tests/test_cli.py](tests/test_cli.py).
+2. **Self-glued handle isometry (Dumbbell vs Theta)**: Matches all low-lying eigenvalues and multiplicities between the self-glued genus-2 dumbbell (`pants = [1,2,2], [1,3,3]`) and isometric theta surface (`[1,3,2], [1,2,3]`) under both `chart_mode = 1` and `2`.
+3. **Genus-3 Klein quartic benchmark**: Matches $\lambda_1 \approx 2.677933$ (mult 8) between Option A and B in `make test`, and validates all 28 eigenvalues (sum multiplicity 197, up to $\lambda \approx 96.9$) against [test/klein_quartic_eigen.dat](test/klein_quartic_eigen.dat) via `make test-klein`.
+4. **Genus-4 Bring's surface benchmark**: Triangular-prism `chart_mode = 2` decomposition matches all 19 eigenvalues (sum multiplicity 96, up to $\lambda \approx 31.4$) in [test/bring_eigen.dat](test/bring_eigen.dat) via `make test-bring`, with ground-state smoke test ($\lambda_1 \approx 1.91690$, mult 6) in `make test`.
+5. **Genus-5 & Genus-8 higher-genus tests**: 4-sheeted cube-graph ($Q_3$) cover of the Bolza surface at $g = 5$ verifies exact pullback of Bolza eigenvalues to $< 10^{-6}$, and the Buser/Sunada $\mathrm{PSL}(2,7)$ Fano-plane Schreier pair at $g = 8$ verifies strict numerical isospectrality between non-isometric point- and line-stabilizer surfaces.

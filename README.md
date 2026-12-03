@@ -1,6 +1,6 @@
 # Hypermodes
 
-This is a FORTRAN 90 program designed to compute eigenvalues of GENUS 2 hyperbolic surfaces with high accuracy.
+This is a FORTRAN 90 program designed to compute Laplace–Beltrami eigenvalues and eigenfunctions of closed hyperbolic surfaces of arbitrary genus $g \ge 2$ (`MAX_GENUS = 20`) with high accuracy, with a specialized symmetric fast path for genus 2.
 
 ## License
 
@@ -14,101 +14,128 @@ You should have received a copy of the GNU General Public License along with thi
 
 ## Installation
 
-You should have a Fortran compiler and the blas/lapack libraries installed. The code is compiled using the Make utility, and there is a simple Makefile which requires a `make.inc` file. The latter file includes all the compiler-specific options. On macOS, ready-made templates are provided in `make.inc_accelerate` (Apple's tuned Accelerate framework, used by the default `make.inc`) and `make.inc_homebrew` (Homebrew Reference LAPACK/BLAS). After adjusting `make.inc` and `Makefile` a simple `make` should compile the program and the executable `hypermodes` should be created in the directory.
+You should have a Fortran compiler and the BLAS/LAPACK libraries installed. The code is compiled using `make` with a `make.inc` file containing compiler-specific options. On macOS, ready-made templates are provided in `make.inc_accelerate` (Apple's tuned Accelerate framework, used by the default `make.inc`) and `make.inc_homebrew` (Homebrew Reference LAPACK/BLAS). After adjusting `make.inc` and `Makefile`, running `make` creates the `hypermodes` executable.
 
-We have tested our program with the intel compiler `ifort` as well as with `gfortran`.
-
-For usage see below.
-
-The program can also be compiled to use quad precision arithmetics but is much slower in this case. This currently only works with `ifort`.
+The program has been tested with both `ifort` and `gfortran`. Quad-precision arithmetic is supported on `ifort` (substantially slower).
 
 ## Testing
 
-To build and run the full automated test suite (Fortran unit tests and Python CLI/error-handling integration tests):
+To build and run the full automated test suite (Fortran unit tests and Python CLI/integration tests):
 
 ```sh
 make test
 ```
 
-You can also run either layer independently:
+You can also run each layer and opt-in full-spectrum reference check independently:
 
-- `make test-unit` — compiles and runs the Fortran module unit test executable `test_unit` ([tests/test_unit.f90](tests/test_unit.f90)) inside an isolated temporary directory.
-- `make test-cli` — builds `hypermodes` and runs `python3 -m unittest` on [tests/test_cli.py](tests/test_cli.py), covering `task = 1..5`, twisted surfaces, error handling, and `stderr` warnings.
-- `make test-bolza` — opt-in extended reference validation ([tests/bolza_reference_check.py](tests/bolza_reference_check.py)) that computes the first 33 distinct nonzero eigenvalues (99 modes, up to $\lambda \approx 101$) of the Bolza surface and checks both eigenvalues (within the ~`0.1%` finite-element discretization accuracy of the reference table) and exact multiplicities against [test/bolza_eigen.dat](test/bolza_eigen.dat) (Joseph 2021, `arXiv:2108.11825`). Excluded from `make test` so routine checks stay fast.
+- `make test-unit` — compiles and runs the Fortran unit test executable `test_unit` ([tests/test_unit.f90](tests/test_unit.f90)), covering utilities, Fermi transforms, radial basis solvers, LAPACK wrappers (`subspace_svd` / `subspace_svd_rb`), genus-2 symmetry sectors, Option A/B multi-chart Bolza consistency, and Dumbbell isometry.
+- `make test-cli` — builds `hypermodes` and runs `python3 -m unittest` on [tests/test_cli.py](tests/test_cli.py), covering `task = 1..5`, genus-2 twisted/dumbbell surfaces, genus-3 Klein quartic (Option A & B), genus-4 Bring's surface, genus-5 4-sheeted Bolza cube cover, genus-8 Buser $\mathrm{PSL}(2,7)$ isospectral pair, error handling, and `stderr` warnings.
+- `make test-bolza` — opt-in reference validation ([tests/bolza_reference_check.py](tests/bolza_reference_check.py)) against the first 33 distinct nonzero eigenvalues (99 modes, up to $\lambda \approx 101$) of the Bolza surface in [test/bolza_eigen.dat](test/bolza_eigen.dat).
+- `make test-klein` — opt-in reference validation ([tests/klein_reference_check.py](tests/klein_reference_check.py)) against all 28 distinct eigenvalues (197 modes, up to $\lambda \approx 97$) of the Klein quartic in [test/klein_quartic_eigen.dat](test/klein_quartic_eigen.dat) using `chart_mode = 2`.
+- `make test-bring` — opt-in reference validation ([tests/bring_reference_check.py](tests/bring_reference_check.py)) against all 19 distinct eigenvalues (96 modes, up to $\lambda \approx 31.4$) of Bring's surface in [test/bring_eigen.dat](test/bring_eigen.dat) using `chart_mode = 2`.
+
+All three extended reference targets are excluded from `make test` so routine checks stay fast.
 
 ## Description
 
-This is a crude documentation of the FORTRAN 90 program `hypermodes` designed to compute eigenvalues of GENUS 2 hyperbolic surfaces with high accuracy. The program was designed for low eigenvalues (up to roughly 2000) and for surfaces that are not close to the boundary of Teichmueller space. Usage away from this regime is possible but may require careful adjustment of parameters. Eigenvalues up to 10000 may still be computed but at some point the solver for the differential equation becomes unreliable. Future versions are almost certain to correct this as this is just an issue of computing certain hypergeometric functions more effectively.
+`hypermodes` implements the Strohmaier–Uski boundary-matching / subspace-angle algorithm described in *"A Rigorous Algorithm for the Computation of Eigenvalues, Spectral Zeta Functions and Zeta-Determinants on Hyperbolic Surfaces"* (`arXiv:1110.2150`) by Ville Uski and Alexander Strohmaier, generalized to closed surfaces of genus $g \ge 2$ via multi-chart domain decomposition (`Option A` single-pants and `Option B` paired-pants cylinder charts).
 
-The program is a non-rigorous and straightforward implementation of the algorithm described in "A Rigorous Algorithm for the Computation of Eigenvalues, Spectral Zeta Functions and Zeta-Determinants on Hyperbolic Surfaces", arXiv:1110.2150 by Ville Uski and Alexander Strohmaier
+Inputs are specified in Fenchel–Nielsen coordinates (with optional explicit pants-gluing topology for $g \ge 3$ or arbitrary genus-2 graphs such as dumbbells). The solver is designed for low-lying eigenvalues on surfaces away from the boundary of Teichmüller space.
 
-The input is given in terms of the MW-Fenchel Nielsen parameters of the surface.
-
-The research and parts of the code of this program was funded by the Leverhulme grant F/00 261/Z.
+This research and early development were funded by the Leverhulme grant F/00 261/Z.
 
 ## Usage
 
-The program `hypermodes` reads the input file `input.dat`. This file defines a Fortran namelist 'input' and has the following structure:
+`hypermodes` reads the Fortran `&input` namelist from `input.dat`:
 
 ```fortran
 &input
-task = task number to perform (1 = search for eigenvalues, 2 = compute Fourier coefficients of eigenvectors, &
-       3 = refined a previously obtained list of eigenvalues, 4 = obtain error estimates for eigenvalues, &
-       5 = creates files containing the values of an ONB consisting of eigenfunctions on a rectangular grid for plotting) ,
-ell1 = length of the first closed geodesic (1st Fenchel Nielsen length parameter),
-ell2 = length of the second closed geodesic (2rd Fenchel Nielsen length parameter),
-ell3 = length of the third closed geodesic (3th Fenchel Nielsen length parameter),
-t1 = twisting parameter of the first closed geodesic ( -1 and 1 are full twist, 1st Fenchel Nielsen twist parameter),
-t2 = twisting parameter of the second closed geodesic ( -1 and 1 are full twist, 2nd Fenchel Nielsen twist parameter),
-t3 = twisting parameter of the third closed geodesic ( -1 and 1 are full twist, 3rd Fenchel Nielsen twist parameter),
-N = maximum N in the Fourier modes (for low eigenvalues 35 is normally sufficient, for higher ones choose 100 and more)
-lam0 = lower boundary of the search interval,
-lam1 = upper boundary of the search interval,
-dlam1 = minimal step size,
-dlam2 = step size factor,
-nb1 = Number of boundary points used on the shortest boundary segment (should be more than N/2, increase for task 4 to at least 2N),
-ouf  = 'output file for the singular value as function of lambda',
-ouf2 = 'output file for the result of the eigenvalue search (if task==1) or the input file for the other tasks. NB: If task=1, ouf2 is the basename of the output file whereas for the other tasks it's a exact
- name of the input file',
-nsig = number of singular values to be saved for each found eigenvalue (to determine multiplicities),
-nbi = number of bisections in eigenvalue search (usually 7 is a enough),
-bisec = true or false (perform bisection search)
-nr = number of internal points for interior normalization (important only for error computation in task 4, otherwise 4 is enough),
-sig0 = minimal value for the singular value to trigger eigenvalue search (usually around 0.1, but depends on the interval),
-tans = true or false (use tangential derivatives in the method, normally true is better for searching) ,
-dl  = grid length for task 5
-rtol= relative tolerance to be used in the radial ODE solver (10E-14 for good accuracy),
-atol= absolute tolerance to be used in the radial ODE solver (10E-14 for good accuracy)
+task = 1          ! 1=eigenvalue search, 2=eigenvector Fourier coeffs, 3=refine eigenvalues,
+                  ! 4=a posteriori error estimates, 5=eigenfunction grid for plotting
+genus = 2         ! Surface genus (2..20; default 2 uses legacy genus-2 path unless pants is given)
+chart_mode = 0    ! 0=legacy (genus=2 without pants), 1=Option A (2g-2 pants charts),
+                  ! 2=Option B (paired cylinder charts, g-1 charts for bridgeless graphs)
+
+! --- General higher-genus Fenchel-Nielsen inputs (used when genus >= 3, chart_mode /= 0, or pants is set) ---
+ell(1:3g-3) = ... ! Cuff geodesic lengths (> 0) for cuffs 1..3g-3
+twist(1:3g-3) = . ! Cuff twist parameters in [-0.5, 0.5] under front-to-front gluing:
+                  ! s1 + s2 = ell_c/2 - tau_c*ell_c (mod ell_c)
+pants(1:3, 1:2g-2) = ... ! Cuff IDs (1..3g-3) around each pair of pants in cyclic order
+
+! --- Legacy genus-2 theta shortcut (default when genus=2, chart_mode=0, and pants omitted) ---
+ell1 = ...        ! Length of cuff 1 (shared axis)
+ell2 = ...        ! Length of cuff 2
+ell3 = ...        ! Length of cuff 3
+t1 = ...          ! Twist on cuff 1 (-1 and 1 are full twists)
+t2 = ...          ! Twist on cuff 2 (applied with Buser 1-t convention internally)
+t3 = ...          ! Twist on cuff 3
+
+! --- Discretization & search parameters ---
+N = 35            ! Maximum Fourier mode index per chart (nsmax = 64 tracked singular values)
+nb1 = 20          ! Boundary GL points on shortest segment: keep nb1 > N/2 for legacy or pure Option B,
+                  ! and nb1 > N for Option A (unpaired charts); increase to >= 2*N for task = 4
+nr = 10           ! Interior GL radial points for collar L^2 normalization
+lam0 = 0.0        ! Search interval lower bound
+lam1 = 20.0       ! Search interval upper bound
+dlam1 = 0.001     ! Minimum step size (scale roughly as 1/(g-1) at higher genus)
+dlam2 = 0.2       ! Adaptive step factor: dlam = max(dlam1, sqrt(lam + 1) * sigma_1 * dlam2)
+ouf = 'sig'       ! Basename for singular value scan output (sig.000)
+ouf2 = 'eig'      ! Basename for task=1 output (eig.000), or exact filename for tasks 2..5
+nsig = 5          ! Number of smallest singular values written (up to 64)
+nbi = 7           ! Maximum Brent minimization steps per candidate bracket
+bisec = .true.    ! Refine local minima in task=1
+sig0 = 0.1        ! Singular value threshold to trigger search / select degenerate modes
+tans = .true.     ! Include tangential derivative continuity (recommended)
+dl = 0.2          ! Rectangular plotting grid spacing for task=5
+rtol = 1.0e-12    ! Relative tolerance for radial ODE Taylor solver
+atol = 1.0e-12    ! Absolute tolerance for radial ODE Taylor solver
 /
 ```
 
-For example eigenvalues up to 20 of the Bolza surface are computed using the input file:
+### Sample Input Files & Higher-Genus Examples
+
+Ready-to-run sample inputs are provided in `test/` (copy any file to `input.dat` in a working directory and run `hypermodes`):
+
+- [test/bolza_input.dat](test/bolza_input.dat) — Genus-2 Bolza surface ($\lambda \in [0, 20]$).
+- [test/klein_quartic_input.dat](test/klein_quartic_input.dat) — Genus-3 Klein quartic ($K_4$ pants decomposition, `chart_mode = 2`, $\lambda \in [0, 25]$).
+- [test/bring_input.dat](test/bring_input.dat) — Genus-4 Bring's surface (triangular prism decomposition, `chart_mode = 2`, $\lambda \in [0, 15]$).
+- [test/buser_g8_s1_input.dat](test/buser_g8_s1_input.dat) and [test/buser_g8_s2_input.dat](test/buser_g8_s2_input.dat) — Non-isometric isospectral genus-8 pair via Buser/Sunada $\mathrm{PSL}(2,7)$ Fano-plane Schreier graphs (`chart_mode = 2`, $\lambda \in [0.2, 1.5]$).
+
+#### Genus-2 Dumbbell (self-glued handles)
 
 ```fortran
 &input
-task = 1,
-ell1 = 4.89690489535615158001061982727174,
-ell2 = 3.05714183896199632254491236958735,
-ell3 = 3.05714183896199632254491236958735,
-t1 = 0.5,
-t2 = 0.0,
-t3 = 0.0,
-N = 35,
-lam0 = 0,
-lam1 = 20,
-dlam1 =0.001,
-dlam2 = 0.5,
-nb1 = 30,
-ouf  = 'sig',
-ouf2 = 'eig',
-nsig = 5,
-nbi = 7,
-nr=10,
-sig0 = 0.1,
-bisec=.true.,
-tans=.true.,
-rtol=1.000000000000000E-14,
-atol=1.000000000000000E-14,
+task = 1
+genus = 2
+chart_mode = 2
+ell(1:3) = 4.70863671144199, 3.0, 3.0
+twist(1:3) = 0.0, 0.0, 0.0
+pants(:, 1) = 1, 2, 2
+pants(:, 2) = 1, 3, 3
+N = 28, nb1 = 30, nr = 10
+lam0 = 0.5, lam1 = 6.0, dlam1 = 0.005, dlam2 = 0.1
+nsig = 4, nbi = 7, sig0 = 0.1, bisec = .true., tans = .true.
+rtol = 1.0e-12, atol = 1.0e-12
+/
+```
+
+#### Genus-3 Klein Quartic ($K_4$ Tetrahedral Marking)
+
+```fortran
+&input
+task = 1
+genus = 3
+chart_mode = 2
+ell(1:6)   = 3.93594624883033, 3.93594624883033, 3.93594624883033, &
+             3.93594624883033, 3.93594624883033, 3.93594624883033
+twist(1:6) = 0.375, 0.375, 0.375, 0.375, 0.375, 0.375
+pants(:, 1) = 1, 2, 3
+pants(:, 2) = 1, 5, 4
+pants(:, 3) = 2, 4, 6
+pants(:, 4) = 3, 6, 5
+N = 28, nb1 = 24, nr = 10, nsig = 10
+lam0 = 2.0, lam1 = 15.0, dlam1 = 0.005, dlam2 = 0.2, nbi = 7, sig0 = 0.05
+bisec = .true., tans = .true., rtol = 1.0e-12, atol = 1.0e-12
 /
 ```
 
