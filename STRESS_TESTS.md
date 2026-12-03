@@ -1,6 +1,6 @@
 # Stress Tests for `hypermodes`
 
-This document describes five challenging benchmark/stress-test cases designed to probe the numerical, topological, and spectral limits of `hypermodes`, provides ready-to-run namelist inputs in `test/`, and reports full numerical results for **Cases 1 and 2** alongside topology and single-point smoke-test checks for **Cases 3–5**.
+This document describes five challenging benchmark/stress-test cases designed to probe the numerical, topological, and spectral limits of `hypermodes`, provides ready-to-run namelist inputs in `test/`, and reports full numerical results for **Cases 1–3**, a `[0, 20]` windowed scan for **Case 4**, and a single-point smoke-test check for **Case 5**.
 
 ---
 
@@ -77,6 +77,15 @@ $$\frac{\lambda_1}{\ell_p} \longrightarrow \frac{1}{2\pi^2} \approx 0.050661, \q
 - **Why It Is Tough:** Tests high-multiplicity singular-value clustering (`nsig = 12` to resolve all $8$ degenerate lifted Klein quartic $\lambda_1$ eigenmodes simultaneously while monitoring additional cover modes).
 - **Verified Smoke Test (`bisec = .false.` at $\lambda = 2.677933$):** Topology check and solve completed in `0.21 s` (`rc = 0`), cleanly resolving all 8 lifted $\lambda_1$ modes:
   - `sig(1:8) = 6.63e-08, 9.27e-08, 2.22e-07, 2.22e-07, 3.16e-07, 3.16e-07, 3.99e-07, 4.92e-07` vs. `sig(9) = 4.87e-03`.
+- **Observed Full-Scan Results (`./hypermodes test/klein_cover_g7_input.dat`, scan `[2.55, 2.80]`):**
+  - Completed in **`3.17 s`** (`rc = 0`, `36` scan rows in `sig.000`, `2` refined minima in `eig.000`).
+  - Resolves `12` total eigenvalues (counted with multiplicity) across `2` degenerate clusters separated by `0.0128` (`~10,000x` singular-value gap):
+
+| Index | Refined $\lambda$ | Multiplicity $m$ | $\sigma_1 \dots \sigma_m$ | First non-zero $\sigma_{m+1}$ | Origin |
+| :---: | :---: | :---: | :---: | :---: | --- |
+| `1` | `2.665156051085` | `4` | `2.86e-07, 2.86e-07, 3.40e-07, 3.40e-07` | `3.14e-03` | Cover mode ($4$-fold) |
+| `2` | `2.677932901678` | `8` | `5.80e-08 .. 4.91e-07` (`8` modes) | `4.87e-03` | Lifted Klein quartic $\lambda_1$ ($8$-fold) |
+
 - **Note on Macbeath's $g = 7$ Hurwitz Surface:** An even more symmetric genus-7 target is Macbeath's Hurwitz surface ($|\operatorname{Aut}| = 504$, symmetry irreps of dimensions $7, 8, 9$). Its explicit Fenchel–Nielsen parameters are not yet tabulated in the repository, so `klein_cover_g7_input.dat` serves as the ready-to-run genus-7 degeneracy benchmark here.
 
 ---
@@ -88,6 +97,24 @@ $$\frac{\lambda_1}{\ell_p} \longrightarrow \frac{1}{2\pi^2} \approx 0.050661, \q
 - **Solver Configuration:** `chart_mode = 2`, `svd_mode = 0`, `N = 70`, `nb1 = 44`, `nr = 10`, `lam0 = 0.0`, `lam1 = 200.0`, `dlam1 = 0.002`, `dlam2 = 0.08`, `nsig = 8`.
 - **Why It Is Tough:** Tests high-frequency Helmholtz accuracy ($N = 70$) and Weyl-regime mode counting (~$398$ eigenvalues predicted up to $\lambda = 200$ for GOE level-spacing statistics without symmetry degeneracies).
 - **Verified Smoke Test (`bisec = .false.` at $\lambda = 20.0$):** Topology check and solve completed in `0.14 s` (`rc = 0`, `sig(1) = 5.94e-03`).
+- **Observed Windowed Scan Results ([chaos_g3_input.dat](file:///Users/ville.uski/devel/hypermodes/test/chaos_g3_input.dat) with `lam1 = 20.0`, scan `[0.0, 20.0]`):**
+  - Completed in **`213.54 s`** (`rc = 0`, `4830` scan rows in `sig.000`, `39` eigenvalues in `eig.000`, compared against Weyl's law prediction $N_{\text{Weyl}}(20) \approx (g - 1)\lambda = 40$).
+  - Every detected eigenvalue is simple (`max(sigma_1) = 1.029e-12`, `min(sigma_2) = 6.012e-03`, minimum spectral gap `sigma_2 / sigma_1 = 4.010e+10`), confirming full breaking of discrete symmetries.
+  - Across `38` level spacings (`37` consecutive ratios), the mean adjacent spacing ratio is $\langle r \rangle = 0.5488$ (consistent with the GOE RMT benchmark `0.5307`, well above Poisson `0.3863`).
+
+| Index | $\lambda_n$ | $\sigma_1$ | $\sigma_2$ |
+| :---: | :---: | :---: | :---: |
+| `1` | `1.436297403994` | `2.001e-15` | `2.705e-01` |
+| `2` | `1.983364432220` | `2.545e-15` | `1.297e-01` |
+| `3` | `2.297205630651` | `2.486e-15` | `5.290e-02` |
+| `4` | `2.440311559385` | `1.833e-15` | `5.919e-02` |
+| `5` | `2.783253366829` | `2.014e-15` | `1.269e-01` |
+| `...` | `...` | `...` | `...` |
+| `35` | `18.209328417009` | `2.330e-15` | `2.910e-02` |
+| `36` | `18.565622128328` | `2.386e-15` | `2.249e-02` |
+| `37` | `18.850104029575` | `2.338e-15` | `2.129e-02` |
+| `38` | `19.224761469395` | `2.683e-15` | `3.122e-02` |
+| `39` | `19.929043769105` | `2.644e-15` | `5.430e-02` |
 
 ---
 
