@@ -425,6 +425,71 @@ atol = 1.0e-12
             self.assertEqual(mult_th, mult_db)
             self.assertGreaterEqual(mult_th, 1)
 
+    def test_klein_quartic_ground_state_option_b_and_a(self):
+        base_cfg = """
+genus = 3
+chart_mode = {mode}
+ell(1:6) = 3.93594624883033, 3.93594624883033, 3.93594624883033, 3.93594624883033, 3.93594624883033, 3.93594624883033
+twist(1:6) = 0.375, 0.375, 0.375, 0.375, 0.375, 0.375
+pants(:, 1) = 1, 2, 3
+pants(:, 2) = 1, 5, 4
+pants(:, 3) = 2, 4, 6
+pants(:, 4) = 3, 6, 5
+N = 20
+nb1 = 24
+nr = 10
+nsig = 10
+sig0 = 0.05
+bisec = .true.
+tans = .true.
+rtol = 1.0e-12
+atol = 1.0e-12
+"""
+        proc_b, out_b = run_hypermodes(
+            base_cfg.format(mode=2)
+            + "task = 1\nlam0 = 2.5\nlam1 = 2.9\ndlam1 = 0.01\ndlam2 = 0.1\nnbi = 7\n"
+        )
+        proc_a, out_a = run_hypermodes(
+            base_cfg.format(mode=1)
+            + "task = 1\nlam0 = 2.5\nlam1 = 2.9\ndlam1 = 0.01\ndlam2 = 0.1\nnbi = 7\n"
+        )
+        self.assertEqual(proc_b.returncode, 0, proc_b.stderr)
+        self.assertEqual(proc_a.returncode, 0, proc_a.stderr)
+        eigs_b = [parse_float_tokens(ln) for ln in out_b["eig.000"].splitlines() if ln.strip()]
+        eigs_a = [parse_float_tokens(ln) for ln in out_a["eig.000"].splitlines() if ln.strip()]
+        self.assertEqual(len(eigs_b), 1)
+        self.assertEqual(len(eigs_a), 1)
+        lam_b = eigs_b[0][0]
+        lam_a = eigs_a[0][0]
+        self.assertAlmostEqual(lam_b, lam_a, delta=1.0e-6)
+        self.assertAlmostEqual(lam_b, 2.677933, delta=1.0e-4)
+        self.assertEqual(sum(1 for s in eigs_b[0][1:] if s < 1.0e-4), 8)
+        self.assertEqual(sum(1 for s in eigs_a[0][1:] if s < 1.0e-4), 8)
+        self.assertGreater(eigs_b[0][9], 0.1)
+
+        eig_str = f"{lam_b:.15f}\n"
+        proc_b4, out_b4 = run_hypermodes(
+            base_cfg.format(mode=2) + "task = 4\n",
+            extra_files={"eig": eig_str},
+        )
+        self.assertEqual(proc_b4.returncode, 0, proc_b4.stderr)
+        err_vals = parse_float_tokens(out_b4["error_estimates"].splitlines()[0])
+        self.assertTrue(all(e < 1.0e-2 for e in err_vals[1:9]))
+        self.assertGreater(err_vals[9], 1.0)
+
+        proc_b5, out_b5 = run_hypermodes(
+            base_cfg.format(mode=2) + "task = 5\ndl = 0.5\n",
+            extra_files={"eig": eig_str},
+        )
+        self.assertEqual(proc_b5.returncode, 0, proc_b5.stderr)
+        self.assertIn("domain.dat", out_b5)
+        self.assertIn("psi.0001", out_b5)
+        psi_rows = [ln for ln in out_b5["psi.0001"].splitlines() if ln.strip()]
+        self.assertGreater(len(psi_rows), 50)
+        first_vals = parse_float_tokens(psi_rows[0])
+        self.assertEqual(len(first_vals), 10)  # (x, y) + 8 orthonormal eigenfunctions
+        self.assertTrue(any(abs(x) > 1.0e-3 for ln in psi_rows for x in parse_float_tokens(ln)[2:]))
+
     def test_negative_invalid_pants_topology(self):
         bad_cases = [
             (

@@ -2418,6 +2418,22 @@ subroutine tocomplex(x,y)
     end select
   end subroutine eval_pants_slot
 
+  subroutine apply_left_half_transform(ch, z, r, t, n_rt, t_rt)
+    ! Push boundary coordinates and (r,t) derivative vectors from left pants to paired chart coords.
+    type(chart_t), intent(in) :: ch
+    complex(WP), intent(inout) :: z
+    real(WP), intent(inout) :: r, t
+    real(WP), dimension(2), intent(inout) :: n_rt, t_rt
+    real(WP) :: delta
+
+    delta = (ch%tau_ref - half) * ch%ell_ref
+    z = -exp(delta) / z
+    r = -r
+    t = -t + delta
+    n_rt = -n_rt
+    t_rt = -t_rt
+  end subroutine apply_left_half_transform
+
   subroutine init_general(genus_, ell_, twist_, pants_, n_, nb1_, nr_, rc_, &
       rtol_, atol_, tans_, chart_mode_)
     ! Initialize arbitrary genus >= 2 surface using derived-type multi-chart decomposition.
@@ -2430,16 +2446,17 @@ subroutine tocomplex(x,y)
     logical, intent(in) :: tans_
     integer, intent(in), optional :: chart_mode_
 
-    integer :: mode, P, C, K, p_idx, j_max, j, cuff_id, seam_idx, ib, npts
+    integer :: mode, P, C, K, p_idx, p_r, p_l, j_max, j, cuff_id, seam_idx, ib, npts
     integer :: p1, p2, s1_loc, s2_loc, c1, c2, irow, stride, col_cur, tot_pts
-    integer :: nall, nr_c, m, iovar, nb_tot
-    integer, dimension(:), allocatable :: b_ptr, ch_pt_pos, ch_row_pos
+    integer :: nall, nr_c, m, iovar, nb_tot, k_idx, idx
+    integer, dimension(:), allocatable :: cuff_order, paired_slot, seam_cuff_id, ch_pt_pos, ch_row_pos
+    logical, dimension(:), allocatable :: pants_paired
     real(WP) :: L_A, L_B, L_C, short_len, s_val, s2_val, tau_c, L_cuff
     real(WP) :: r1, t1_v, r2, t2_v, n_rt1(2), t_rt1(2), n_rt2(2), t_rt2(2)
     real(WP) :: n_rect1(2), t_rect1(2), n_rect2(2), t_rect2(2), rc_max, LL_k
     real(WP) :: brk3(3), empty_brk(1)
     complex(WP) :: z1, z2, oct_c(8)
-    real(WP), dimension(:), allocatable :: s_arr, w_arr, xg, wg, r_all, theta_b
+    real(WP), dimension(:), allocatable :: neg_len_sorted, s_arr, w_arr, xg, wg, r_all, theta_b
     character(len=200) :: iomsg_buf
 
     if(genus_ < 2 .or. genus_ > MAX_GENUS) then
@@ -2454,12 +2471,8 @@ subroutine tocomplex(x,y)
     mode = 1
     if(present(chart_mode_)) mode = chart_mode_
     if(mode == 0) mode = 1
-    if(mode /= 1) then
-      call fatal_error('Error in surface::init_general: Unsupported chart_mode (Option A chart_mode=1 is active).')
-    end if
-    if(nb1_ <= n_) then
-      write(error_unit, '(A,I0,A,I0,A)') 'Warning in surface::init_general: nb1 (', nb1_, &
-        ') <= N (', n_, ') may under-resolve Fourier modes along cuff boundaries and yield spurious small singular values.'
+    if(mode /= 1 .and. mode /= 2) then
+      call fatal_error('Error in surface::init_general: Unsupported chart_mode (must be 0, 1, or 2).')
     end if
 
     is_legacy_mode = .false.
@@ -2479,15 +2492,39 @@ subroutine tocomplex(x,y)
     call validate_and_build_topology(genus_, ell_, twist_, pants_, surf)
     P = surf%npants
     C = surf%ncuffs
-    K = P
+    allocate(pants_paired(P), paired_slot(P))
+    pants_paired = .false.
+    paired_slot = 0
+
+    if(mode == 2) then
+      allocate(cuff_order(C), neg_len_sorted(C))
+      call sort(-ell_(1:C), neg_len_sorted, cuff_order)
+      do idx = 1, C
+        cuff_id = cuff_order(idx)
+        p1 = surf%cuffs(cuff_id)%pants_id(1)
+        p2 = surf%cuffs(cuff_id)%pants_id(2)
+        if(p1 /= p2 .and. (.not. pants_paired(p1)) .and. (.not. pants_paired(p2))) then
+          surf%cuffs(cuff_id)%is_paired_axis = .true.
+          pants_paired(p1) = .true.
+          pants_paired(p2) = .true.
+          paired_slot(p1) = surf%cuffs(cuff_id)%slot_id(1)
+          paired_slot(p2) = surf%cuffs(cuff_id)%slot_id(2)
+        end if
+      end do
+      deallocate(cuff_order, neg_len_sorted)
+    end if
+
+    K = count(surf%cuffs(1:C)%is_paired_axis) + count(.not. pants_paired)
     surf%ncharts = K
     allocate(surf%charts(K))
 
     short_len = inf
-    col_cur = 1
     do p_idx = 1, P
-      L_A = maxval(ell_(surf%pants(p_idx)%cuffs(1:3)))
-      j_max = maxloc(ell_(surf%pants(p_idx)%cuffs(1:3)), dim=1)
+      if(paired_slot(p_idx) > 0) then
+        j_max = paired_slot(p_idx)
+      else
+        j_max = maxloc(ell_(surf%pants(p_idx)%cuffs(1:3)), dim=1)
+      end if
       surf%pants(p_idx)%perm(1) = j_max
       surf%pants(p_idx)%perm(2) = mod(j_max, 3) + 1
       surf%pants(p_idx)%perm(3) = mod(j_max + 1, 3) + 1
@@ -2509,22 +2546,61 @@ subroutine tocomplex(x,y)
         surf%pants(p_idx)%centres, surf%pants(p_idx)%corners, &
         surf%pants(p_idx)%radii, surf%pants(p_idx)%sides)
 
-      surf%pants(p_idx)%chart_id = p_idx
-      surf%pants(p_idx)%is_left_half = .false.
       short_len = min(short_len, half * L_B, half * L_C, surf%pants(p_idx)%b)
+    end do
 
-      surf%charts(p_idx)%chart_id = p_idx
-      surf%charts(p_idx)%is_paired = .false.
-      surf%charts(p_idx)%pants_r = p_idx
-      surf%charts(p_idx)%ell_ref = L_A
-      surf%charts(p_idx)%tau_ref = zero
-      surf%charts(p_idx)%N_k = N
-      surf%charts(p_idx)%n2 = 2 * (2 * N + 1)
-      surf%charts(p_idx)%col_start = col_cur
-      surf%charts(p_idx)%col_end = col_cur + surf%charts(p_idx)%n2 - 1
-      col_cur = surf%charts(p_idx)%col_end + 1
+    k_idx = 0
+    do cuff_id = 1, C
+      if(.not. surf%cuffs(cuff_id)%is_paired_axis) cycle
+      k_idx = k_idx + 1
+      p1 = surf%cuffs(cuff_id)%pants_id(1)
+      p2 = surf%cuffs(cuff_id)%pants_id(2)
+      surf%pants(p1)%chart_id = k_idx
+      surf%pants(p1)%is_left_half = .false.
+      surf%pants(p2)%chart_id = k_idx
+      surf%pants(p2)%is_left_half = .true.
+      surf%charts(k_idx)%chart_id = k_idx
+      surf%charts(k_idx)%is_paired = .true.
+      surf%charts(k_idx)%pants_r = p1
+      surf%charts(k_idx)%pants_l = p2
+      surf%charts(k_idx)%paired_cuff = cuff_id
+      surf%charts(k_idx)%ell_ref = surf%cuffs(cuff_id)%length
+      surf%charts(k_idx)%tau_ref = surf%cuffs(cuff_id)%twist
+    end do
+    do p_idx = 1, P
+      if(pants_paired(p_idx)) cycle
+      k_idx = k_idx + 1
+      surf%pants(p_idx)%chart_id = k_idx
+      surf%pants(p_idx)%is_left_half = .false.
+      surf%charts(k_idx)%chart_id = k_idx
+      surf%charts(k_idx)%is_paired = .false.
+      surf%charts(k_idx)%pants_r = p_idx
+      surf%charts(k_idx)%pants_l = 0
+      surf%charts(k_idx)%paired_cuff = 0
+      surf%charts(k_idx)%ell_ref = surf%pants(p_idx)%L_abc(1)
+      surf%charts(k_idx)%tau_ref = zero
+    end do
+    deallocate(pants_paired, paired_slot)
+
+    col_cur = 1
+    do k_idx = 1, K
+      surf%charts(k_idx)%N_k = N
+      surf%charts(k_idx)%n2 = 2 * (2 * N + 1)
+      surf%charts(k_idx)%col_start = col_cur
+      surf%charts(k_idx)%col_end = col_cur + surf%charts(k_idx)%n2 - 1
+      col_cur = surf%charts(k_idx)%col_end + 1
     end do
     surf%n2 = col_cur - 1
+
+    if(all(surf%charts%is_paired)) then
+      if(nb1_ <= n_ / 2) then
+        write(error_unit, '(A,I0,A,I0,A)') 'Warning in surface::init_general: nb1 (', nb1_, &
+          ') <= N/2 (', n_/2, ') may under-resolve Fourier modes along cuff boundaries and yield spurious small singular values.'
+      end if
+    else if(nb1_ <= n_) then
+      write(error_unit, '(A,I0,A,I0,A)') 'Warning in surface::init_general: nb1 (', nb1_, &
+        ') <= N (', n_, ') may under-resolve Fourier modes along cuff boundaries and yield spurious small singular values.'
+    end if
 
     open(89, file='hexagon.out', status='unknown', iostat=iovar, iomsg=iomsg_buf)
     if(iovar /= 0) then
@@ -2557,22 +2633,33 @@ subroutine tocomplex(x,y)
     end do
     close(99)
 
-    ! Pass 1: Build GL quadrature per seam and accumulate chart point counts
-    surf%nseams = P + C
-    allocate(surf%seams(surf%nseams))
+    ! Pass 1: Build GL quadrature per non-axis seam and accumulate chart point counts
+    surf%nseams = P + count(.not. surf%cuffs(1:C)%is_paired_axis)
+    allocate(surf%seams(surf%nseams), seam_cuff_id(surf%nseams))
+    do p_idx = 1, P
+      seam_cuff_id(p_idx) = 0
+    end do
+    seam_idx = P
+    do cuff_id = 1, C
+      if(.not. surf%cuffs(cuff_id)%is_paired_axis) then
+        seam_idx = seam_idx + 1
+        seam_cuff_id(seam_idx) = cuff_id
+      end if
+    end do
+
     stride = merge(3, 2, tans)
     irow = 1
     tot_pts = 0
     empty_brk(1) = zero
 
     do seam_idx = 1, surf%nseams
-      if(seam_idx <= P) then
+      cuff_id = seam_cuff_id(seam_idx)
+      if(cuff_id == 0) then
         p_idx = seam_idx
         call build_gl_panels(surf%pants(p_idx)%b, empty_brk(1:0), nb1, short_len, s_arr, w_arr)
         c1 = surf%pants(p_idx)%chart_id
         c2 = c1
       else
-        cuff_id = seam_idx - P
         L_cuff = surf%cuffs(cuff_id)%length
         tau_c = surf%cuffs(cuff_id)%twist
         brk3 = [half * L_cuff, modulo(half * L_cuff - tau_c * L_cuff, L_cuff), &
@@ -2624,11 +2711,11 @@ subroutine tocomplex(x,y)
     nb_tot = 0
 
     do seam_idx = 1, surf%nseams
-      if(seam_idx <= P) then
+      cuff_id = seam_cuff_id(seam_idx)
+      if(cuff_id == 0) then
         p_idx = seam_idx
         call build_gl_panels(surf%pants(p_idx)%b, empty_brk(1:0), nb1, short_len, s_arr, w_arr)
       else
-        cuff_id = seam_idx - P
         L_cuff = surf%cuffs(cuff_id)%length
         tau_c = surf%cuffs(cuff_id)%twist
         brk3 = [half * L_cuff, modulo(half * L_cuff - tau_c * L_cuff, L_cuff), &
@@ -2646,7 +2733,7 @@ subroutine tocomplex(x,y)
 
       do ib = 1, npts
         s_val = s_arr(ib)
-        if(seam_idx <= P) then
+        if(cuff_id == 0) then
           call arc_on_semicircle(surf%pants(p_idx)%centres(3), surf%pants(p_idx)%radii(3), &
             surf%pants(p_idx)%corners(3), surf%pants(p_idx)%corners(4), s_val, z1, n_rect1, t_rect1)
           call reflect_unit_circle(z1, n_rect1, t_rect1, .true., z2, n_rect2, t_rect2)
@@ -2654,10 +2741,20 @@ subroutine tocomplex(x,y)
           call rect2fermi(z2, r2, t2_v)
           n_rt1 = vect2fermi(z1, n_rect1); t_rt1 = vect2fermi(z1, t_rect1)
           n_rt2 = vect2fermi(z2, n_rect2); t_rt2 = vect2fermi(z2, t_rect2)
+          if(surf%pants(p_idx)%is_left_half) then
+            call apply_left_half_transform(surf%charts(c1), z1, r1, t1_v, n_rt1, t_rt1)
+            call apply_left_half_transform(surf%charts(c2), z2, r2, t2_v, n_rt2, t_rt2)
+          end if
         else
           call eval_pants_slot(surf%pants(p1), s1_loc, s_val, z1, r1, t1_v, n_rt1, t_rt1)
+          if(surf%pants(p1)%is_left_half) then
+            call apply_left_half_transform(surf%charts(c1), z1, r1, t1_v, n_rt1, t_rt1)
+          end if
           s2_val = modulo(half * L_cuff - tau_c * L_cuff - s_val, L_cuff)
           call eval_pants_slot(surf%pants(p2), s2_loc, s2_val, z2, r2, t2_v, n_rt2, t_rt2)
+          if(surf%pants(p2)%is_left_half) then
+            call apply_left_half_transform(surf%charts(c2), z2, r2, t2_v, n_rt2, t_rt2)
+          end if
         end if
 
         surf%seams(seam_idx)%idx1(ib) = ch_pt_pos(c1)
@@ -2682,7 +2779,7 @@ subroutine tocomplex(x,y)
       end do
       deallocate(s_arr, w_arr)
     end do
-    deallocate(ch_pt_pos, ch_row_pos)
+    deallocate(ch_pt_pos, ch_row_pos, seam_cuff_id)
 
     ! Pass 3: Build collar GL quadrature, sorted radial nodes, trig tables, and LL
     allocate(xg(nr), wg(nr))
@@ -2690,21 +2787,51 @@ subroutine tocomplex(x,y)
 
     surf%LL = inf
     do j = 1, K
-      p_idx = surf%charts(j)%pants_r
-      rc_max = min(sinh(surf%pants(p_idx)%a), sinh(surf%pants(p_idx)%c))
+      p_r = surf%charts(j)%pants_r
+      rc_max = min(sinh(surf%pants(p_r)%a), sinh(surf%pants(p_r)%c))
+      if(surf%charts(j)%is_paired) then
+        p_l = surf%charts(j)%pants_l
+        rc_max = min(rc_max, sinh(surf%pants(p_l)%a), sinh(surf%pants(p_l)%c))
+      end if
       if(rc < zero) then
         surf%charts(j)%rc = rc_max
       else
         surf%charts(j)%rc = min(rc, rc_max)
       end if
-      nr_c = nr
-      surf%charts(j)%nr_col = nr_c
-      allocate(surf%charts(j)%rp(nr_c), surf%charts(j)%wrp(nr_c))
-      surf%charts(j)%rp = half * surf%charts(j)%rc * (xg + one)
-      surf%charts(j)%wrp = half * surf%charts(j)%rc * wg
 
-      surf%charts(j)%r_min = min(zero, minval(surf%charts(j)%rb))
-      surf%charts(j)%r_max = max(surf%charts(j)%rc, maxval(surf%charts(j)%rb))
+      if(surf%charts(j)%is_paired) then
+        nr_c = 2 * nr
+        surf%charts(j)%nr_col = nr_c
+        allocate(surf%charts(j)%rp(nr_c), surf%charts(j)%wrp(nr_c))
+        surf%charts(j)%rp(1:nr)        = half * surf%charts(j)%rc * (xg - one)
+        surf%charts(j)%wrp(1:nr)       = half * surf%charts(j)%rc * wg
+        surf%charts(j)%rp(nr+1:nr_c)   = half * surf%charts(j)%rc * (xg + one)
+        surf%charts(j)%wrp(nr+1:nr_c)  = half * surf%charts(j)%rc * wg
+
+        surf%charts(j)%r_min = min(-surf%charts(j)%rc, minval(surf%charts(j)%rb))
+        surf%charts(j)%r_max = max(surf%charts(j)%rc, maxval(surf%charts(j)%rb))
+
+        p_l = surf%charts(j)%pants_l
+        LL_k = min(surf%pants(p_r)%L_abc(1), surf%pants(p_r)%L_abc(2), surf%pants(p_r)%L_abc(3), &
+                   surf%pants(p_r)%a, two * surf%pants(p_r)%b, surf%pants(p_r)%c, &
+                   surf%pants(p_l)%L_abc(1), surf%pants(p_l)%L_abc(2), surf%pants(p_l)%L_abc(3), &
+                   surf%pants(p_l)%a, two * surf%pants(p_l)%b, surf%pants(p_l)%c, &
+                   asinh(surf%charts(j)%rc))
+      else
+        nr_c = nr
+        surf%charts(j)%nr_col = nr_c
+        allocate(surf%charts(j)%rp(nr_c), surf%charts(j)%wrp(nr_c))
+        surf%charts(j)%rp = half * surf%charts(j)%rc * (xg + one)
+        surf%charts(j)%wrp = half * surf%charts(j)%rc * wg
+
+        surf%charts(j)%r_min = min(zero, minval(surf%charts(j)%rb))
+        surf%charts(j)%r_max = max(surf%charts(j)%rc, maxval(surf%charts(j)%rb))
+
+        LL_k = min(surf%pants(p_r)%L_abc(1), surf%pants(p_r)%L_abc(2), surf%pants(p_r)%L_abc(3), &
+                   surf%pants(p_r)%a, two * surf%pants(p_r)%b, surf%pants(p_r)%c, &
+                   asinh(surf%charts(j)%rc))
+      end if
+      surf%LL = min(surf%LL, LL_k)
 
       nall = surf%charts(j)%nb_pts + nr_c
       allocate(r_all(nall), surf%charts(j)%rs_all(nall), surf%charts(j)%ix_all(nall))
@@ -2721,10 +2848,6 @@ subroutine tocomplex(x,y)
       end do
       deallocate(r_all, theta_b)
 
-      LL_k = min(surf%pants(p_idx)%L_abc(1), surf%pants(p_idx)%L_abc(2), surf%pants(p_idx)%L_abc(3), &
-                 surf%pants(p_idx)%a, two * surf%pants(p_idx)%b, surf%pants(p_idx)%c, &
-                 asinh(surf%charts(j)%rc))
-      surf%LL = min(surf%LL, LL_k)
       nb_tot = nb_tot + surf%charts(j)%nb_pts
     end do
     deallocate(xg, wg)
@@ -3138,83 +3261,107 @@ subroutine tocomplex(x,y)
     deallocate(A_loc, w, s)
   end subroutine compute_error_multi
 
-  subroutine setgrid_multi(dl_in)
-    ! Build side-by-side upper-half-plane Euclidean grids for all charts in multi-chart mode.
+  subroutine scan_pants_grid_half(pg, dl_in, x_offset, is_left, delta, fill, ng_pos, nin_pos, grid)
+    ! Count or populate upper-half-plane grid points inside one pair-of-pants half, transforming left halves into chart coords.
     use fermi, only : rect2fermi
-    real(WP), intent(in) :: dl_in
-    integer :: k, p_idx, i, j, ix
-    real(WP) :: x1, x2, y1, y2, x, y, r_val, t_val, x_offset
+    type(pants_geom_t), intent(in) :: pg
+    real(WP), intent(in) :: dl_in, delta
+    real(WP), intent(inout) :: x_offset
+    logical, intent(in) :: is_left, fill
+    integer, intent(inout) :: ng_pos, nin_pos
+    type(grid_chunk_t), intent(inout) :: grid
+
+    integer :: i
+    real(WP) :: x1, x2, y1, y2, x, y, r_val, t_val
     complex(WP) :: z, z2, oct_c(8)
     logical :: inside(2)
+
+    oct_c(1) = pg%corners(5)
+    oct_c(2) = pg%corners(4)
+    oct_c(3) = pg%corners(3)
+    oct_c(4) = one / conjg(pg%corners(3))
+    oct_c(5) = one / conjg(pg%corners(4))
+    oct_c(6) = one / conjg(pg%corners(5))
+    oct_c(7) = one / conjg(pg%corners(1))
+    oct_c(8) = pg%corners(6)
+
+    x1 = zero
+    x2 = maxval(real(oct_c))
+    y1 = minval(aimag(oct_c))
+    y2 = maxval(aimag(oct_c))
+
+    y = y1
+    do while(y <= y2)
+      x = x1 + half * dl_in
+      do while(x <= x2)
+        ng_pos = ng_pos + 1
+        if(fill) then
+          z = x + iu * y
+          grid%zgrid(ng_pos) = z + x_offset
+          inside = .true.
+          z2 = z
+          do i = 1, 2
+            if(abs(z2 - pg%centres(1)) <= pg%radii(1)) inside(i) = .false.
+            if(abs(z2 - pg%centres(2)) <= pg%radii(2)) inside(i) = .false.
+            if(abs(z2 - pg%centres(3)) <= pg%radii(3)) inside(i) = .false.
+            if(abs(z2 - pg%centres(4)) <= pg%radii(4)) inside(i) = .false.
+            if(abs(z2 - pg%centres(5)) >= pg%radii(5)) inside(i) = .false.
+            z2 = one / conjg(z2)
+          end do
+          if(inside(1) .or. inside(2)) then
+            nin_pos = nin_pos + 1
+            grid%igrid(ng_pos) = nin_pos
+            call rect2fermi(z, r_val, t_val)
+            if(is_left) then
+              r_val = -r_val
+              t_val = -t_val + delta
+            end if
+            grid%rgrid(nin_pos) = r_val
+            grid%tgrid(nin_pos) = t_val
+          end if
+        end if
+        x = x + dl_in
+      end do
+      y = y + dl_in
+    end do
+    if(fill) x_offset = x_offset + x2 + one
+  end subroutine scan_pants_grid_half
+
+  subroutine setgrid_multi(dl_in)
+    ! Build side-by-side upper-half-plane Euclidean grids for all charts in multi-chart mode.
+    real(WP), intent(in) :: dl_in
+    integer :: k, ng_pos, nin_pos
+    real(WP) :: x_offset, delta
 
     call deallocate_multi_grid()
     allocate(multi_grid(surf%ncharts))
     x_offset = zero
 
     do k = 1, surf%ncharts
-      p_idx = surf%charts(k)%pants_r
-      oct_c(1) = surf%pants(p_idx)%corners(5)
-      oct_c(2) = surf%pants(p_idx)%corners(4)
-      oct_c(3) = surf%pants(p_idx)%corners(3)
-      oct_c(4) = one / conjg(surf%pants(p_idx)%corners(3))
-      oct_c(5) = one / conjg(surf%pants(p_idx)%corners(4))
-      oct_c(6) = one / conjg(surf%pants(p_idx)%corners(5))
-      oct_c(7) = one / conjg(surf%pants(p_idx)%corners(1))
-      oct_c(8) = surf%pants(p_idx)%corners(6)
+      delta = (surf%charts(k)%tau_ref - half) * surf%charts(k)%ell_ref
+      ng_pos = 0
+      nin_pos = 0
+      call scan_pants_grid_half(surf%pants(surf%charts(k)%pants_r), dl_in, x_offset, .false., &
+        zero, .false., ng_pos, nin_pos, multi_grid(k))
+      if(surf%charts(k)%is_paired) then
+        call scan_pants_grid_half(surf%pants(surf%charts(k)%pants_l), dl_in, x_offset, .true., &
+          delta, .false., ng_pos, nin_pos, multi_grid(k))
+      end if
 
-      x1 = zero
-      x2 = maxval(real(oct_c))
-      y1 = minval(aimag(oct_c))
-      y2 = maxval(aimag(oct_c))
-
-      y = y1
-      multi_grid(k)%ngrid = 0
-      do while(y <= y2)
-        x = x1 + half * dl_in
-        do while(x <= x2)
-          multi_grid(k)%ngrid = multi_grid(k)%ngrid + 1
-          x = x + dl_in
-        end do
-        y = y + dl_in
-      end do
-
-      allocate(multi_grid(k)%zgrid(multi_grid(k)%ngrid), &
-               multi_grid(k)%igrid(multi_grid(k)%ngrid), &
-               multi_grid(k)%rgrid(multi_grid(k)%ngrid), &
-               multi_grid(k)%tgrid(multi_grid(k)%ngrid))
+      multi_grid(k)%ngrid = ng_pos
+      allocate(multi_grid(k)%zgrid(ng_pos), multi_grid(k)%igrid(ng_pos), &
+               multi_grid(k)%rgrid(ng_pos), multi_grid(k)%tgrid(ng_pos))
       multi_grid(k)%igrid = 0
-      j = 0
-      multi_grid(k)%nin = 0
-      y = y1
-      do while(y <= y2)
-        x = x1 + half * dl_in
-        do while(x <= x2)
-          j = j + 1
-          z = x + iu * y
-          multi_grid(k)%zgrid(j) = z + x_offset
-          inside = .true.
-          z2 = z
-          do i = 1, 2
-            if(abs(z2 - surf%pants(p_idx)%centres(1)) <= surf%pants(p_idx)%radii(1)) inside(i) = .false.
-            if(abs(z2 - surf%pants(p_idx)%centres(2)) <= surf%pants(p_idx)%radii(2)) inside(i) = .false.
-            if(abs(z2 - surf%pants(p_idx)%centres(3)) <= surf%pants(p_idx)%radii(3)) inside(i) = .false.
-            if(abs(z2 - surf%pants(p_idx)%centres(4)) <= surf%pants(p_idx)%radii(4)) inside(i) = .false.
-            if(abs(z2 - surf%pants(p_idx)%centres(5)) >= surf%pants(p_idx)%radii(5)) inside(i) = .false.
-            z2 = one / conjg(z2)
-          end do
-          if(inside(1) .or. inside(2)) then
-            multi_grid(k)%nin = multi_grid(k)%nin + 1
-            ix = multi_grid(k)%nin
-            multi_grid(k)%igrid(j) = ix
-            call rect2fermi(z, r_val, t_val)
-            multi_grid(k)%rgrid(ix) = r_val
-            multi_grid(k)%tgrid(ix) = t_val
-          end if
-          x = x + dl_in
-        end do
-        y = y + dl_in
-      end do
-      x_offset = x_offset + x2 + one
+
+      ng_pos = 0
+      nin_pos = 0
+      call scan_pants_grid_half(surf%pants(surf%charts(k)%pants_r), dl_in, x_offset, .false., &
+        zero, .true., ng_pos, nin_pos, multi_grid(k))
+      if(surf%charts(k)%is_paired) then
+        call scan_pants_grid_half(surf%pants(surf%charts(k)%pants_l), dl_in, x_offset, .true., &
+          delta, .true., ng_pos, nin_pos, multi_grid(k))
+      end if
+      multi_grid(k)%nin = nin_pos
     end do
     multi_grid_ready = .true.
   end subroutine setgrid_multi

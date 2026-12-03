@@ -619,7 +619,7 @@ contains
     integer :: k, idx_min
     logical :: conv
 
-    call begin_test('surface: Option A multi-chart Bolza consistency and Dumbbell isometry')
+    call begin_test('surface: Option A & B multi-chart Bolza consistency and Dumbbell isometry')
 
     ! 1. Two-chart Option A Bolza reproduces exact eigenvalues and multiplicities
     call init_general(2, ell_bolza, tw_bolza, p_theta, 35, 40, 12, -0.8_wp, 1.0e-12_wp, 1.0e-12_wp, .true., 1)
@@ -645,6 +645,31 @@ contains
 !$omp end parallel do
     call assert_near_real(maxval(abs(s_par - s_ser)), zero, 1.0e-12_wp, &
       'OpenMP parallel Option A getrelsingval disagrees with serial')
+
+    ! 1b. Single-chart Option B (chart_mode=2) Bolza matches exact eigenvalues and OpenMP determinism
+    call init_general(2, ell_bolza, tw_bolza, p_theta, 35, 40, 12, -0.8_wp, 1.0e-12_wp, 1.0e-12_wp, .true., 2)
+    call assert_eq_int(get_num_sectors(), 1, 'Option B general mode should report 1 global sector')
+
+    call getrelsingval(3.83888725884306_wp, sigs)
+    call assert_true(sigs(1) < 1.0e-8_wp, 'Option B sigs(1) not small at Bolza lambda_1')
+    call assert_true(sigs(3) < 1.0e-8_wp, 'Option B sigs(3) not small at Bolza lambda_1')
+    call assert_true(sigs(4) > 0.1_wp, 'Option B sigs(4) unexpectedly small at Bolza lambda_1')
+
+    call getrelsingval(5.35360134118940_wp, sigs)
+    call assert_true(sigs(1) < 1.0e-8_wp, 'Option B sigs(1) not small at Bolza lambda_2')
+    call assert_true(sigs(4) < 1.0e-8_wp, 'Option B sigs(4) not small at Bolza lambda_2')
+    call assert_true(sigs(5) > 0.1_wp, 'Option B sigs(5) unexpectedly small at Bolza lambda_2')
+
+    do k = 1, 3
+      call getrelsingval(lam_cmp(k), s_ser(:, k))
+    end do
+!$omp parallel do default(shared) private(k) schedule(dynamic, 1)
+    do k = 1, 3
+      call getrelsingval(lam_cmp(k), s_par(:, k))
+    end do
+!$omp end parallel do
+    call assert_near_real(maxval(abs(s_par - s_ser)), zero, 1.0e-12_wp, &
+      'OpenMP parallel Option B getrelsingval disagrees with serial')
 
     ! 2. Locate first eigenvalue on Theta(5, 3, 3) then check isometric Dumbbell(4.70863671144199, 3, 3)
     call init_general(2, ell_th, tw_zero, p_theta, 24, 28, 10, -0.8_wp, 1.0e-12_wp, 1.0e-12_wp, .true., 1)
@@ -698,6 +723,16 @@ contains
     call getrelsingval(xx, sigs)
     call assert_true(sigs(1) < 1.0e-7_wp, 'Dumbbell failed to vanish at Theta eigenvalue')
     call assert_true(sigs(2) > 0.05_wp, 'Dumbbell multiplicity mismatch at simple first eigenvalue')
+
+    call init_general(2, ell_th, tw_zero, p_theta, 24, 28, 10, -0.8_wp, 1.0e-12_wp, 1.0e-12_wp, .true., 2)
+    call getrelsingval(xx, sigs)
+    call assert_true(sigs(1) < 1.0e-7_wp, 'Option B Theta failed to vanish at first eigenvalue')
+    call assert_true(sigs(2) > 0.05_wp, 'Option B Theta multiplicity mismatch at simple first eigenvalue')
+
+    call init_general(2, ell_db, tw_zero, p_dumb, 24, 28, 10, -0.8_wp, 1.0e-12_wp, 1.0e-12_wp, .true., 2)
+    call getrelsingval(xx, sigs)
+    call assert_true(sigs(1) < 1.0e-7_wp, 'Option B Dumbbell failed to vanish at first eigenvalue')
+    call assert_true(sigs(2) > 0.05_wp, 'Option B Dumbbell multiplicity mismatch at simple first eigenvalue')
 
     call end_test()
   end subroutine test_surface_multichart_bolza_and_dumbbell
