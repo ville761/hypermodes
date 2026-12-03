@@ -1,6 +1,6 @@
 # Stress Tests for `hypermodes`
 
-This document describes five challenging benchmark/stress-test cases designed to probe the numerical, topological, and spectral limits of `hypermodes`, provides ready-to-run namelist inputs in `test/`, and reports full numerical results for **Case 1 (Thin-Collar Pinching)** alongside topology and single-point smoke-test checks for **Cases 2–5**.
+This document describes five challenging benchmark/stress-test cases designed to probe the numerical, topological, and spectral limits of `hypermodes`, provides ready-to-run namelist inputs in `test/`, and reports full numerical results for **Cases 1 and 2** alongside topology and single-point smoke-test checks for **Cases 3–5**.
 
 ---
 
@@ -57,6 +57,15 @@ $$\frac{\lambda_1}{\ell_p} \longrightarrow \frac{1}{2\pi^2} \approx 0.050661, \q
 - **Why It Is Tough:** Stresses `svd_mode = 2` memory/matrix assembly and iterative convergence on $16$ coupled charts while folding all $3$-fold degenerate Bolza $\lambda_1$ modes into the cover spectrum alongside newly unlocked cover eigenvalues.
 - **Verified Smoke Test (`bisec = .false.` at $\lambda = 3.83888725884306$):** Topology check and solve completed in `0.50 s` (`rc = 0`), cleanly isolating the 3-fold lifted Bolza $\lambda_1$:
   - `sig(1:3) = 2.13e-06, 2.18e-06, 2.65e-06` vs. `sig(4:7) = 3.04e-03`, `sig(8) = 1.23e-02`.
+- **Observed Full-Scan Results (`./hypermodes test/bolza_cover_g17_input.dat`, scan `[3.75, 3.92]`):**
+  - Completed in **`6.10 s`** (`rc = 0`, `24` scan rows in `sig.000`, `3` refined minima in `eig.000`).
+  - Resolves `9` total eigenvalues (counted with multiplicity) across `3` distinct spectral lines — two newly unlocked degenerate cover modes bracketing the 3-fold lifted Bolza $\lambda_1$:
+
+| Index | Refined $\lambda$ | Multiplicity $m$ | $\sigma_1 \dots \sigma_m$ | First non-zero $\sigma_{m+1}$ | Origin |
+| :---: | :---: | :---: | :---: | :---: | --- |
+| `1` | `3.826115834121` | `4` | `9.92e-07` (4x) | `4.60e-03` | Cover mode ($4$-fold) |
+| `2` | `3.838887258844` | `3` | `2.13e-06, 2.18e-06, 2.65e-06` | `3.04e-03` | Lifted Bolza $\lambda_1$ ($3$-fold) |
+| `3` | `3.878256648628` | `2` | `1.95e-06` (2x) | `1.23e-02` | Cover mode ($2$-fold) |
 
 ---
 
