@@ -44,13 +44,14 @@ program emodes
   real(WP) :: dl ! size of unit cell for plotting
   integer :: N, nb1, nsig, nbi, ns, nr, task, iovar
   integer :: ierr,my_id,nthreads
-  integer :: genus, chart_mode, npants, ncuffs
+  integer :: genus, chart_mode, npants, ncuffs, nargs, arg_len, arg_stat
   real(WP) :: ell(MAX_CUFFS), twist(MAX_CUFFS)
   integer :: pants(3, MAX_PANTS)
   real(WP) :: lam0,lam1,dlam1,dlam2,rc,sig0,rtol,atol,lam02,lam12,d,ld,p(6),Lp
-  logical :: thereis,bisec,tans,use_general
+  logical :: thereis,bisec,tans,use_general,explicit_input
   character(len=100) :: ouf,ouf2,ouf3,ouf4,ouf5,sigf,eigf
   character(len=200) :: iomsg_buf
+  character(len=512) :: input_file
   character(len=3) :: cid
   ! input parameters
   namelist /input/ell1,ell2,ell3,t1,t2,t3,N,lam0,lam1,dlam1,dlam2,nb1,ouf, &
@@ -147,17 +148,34 @@ program emodes
  
  
 
+  input_file = 'input.dat'
+  explicit_input = .false.
+  nargs = command_argument_count()
+  if(nargs > 1) then
+    call fatal_error('Error in main: Expected at most one command-line argument (input filename).')
+  end if
+  if(nargs == 1) then
+    call get_command_argument(1, input_file, length=arg_len, status=arg_stat)
+    if(arg_stat /= 0 .or. arg_len <= 0 .or. arg_len > len(input_file)) then
+      call fatal_error('Error in main: Invalid or overly long input filename argument.')
+    end if
+    explicit_input = .true.
+  end if
+
   ! read possible other values, if the input file exists
-  inquire(file='input.dat',exist=thereis)
+  inquire(file=trim(input_file),exist=thereis)
+  if(explicit_input .and. .not. thereis) then
+    call fatal_error('Error in main: Input file not found: ' // trim(input_file))
+  end if
   if(thereis) then
-    open(98,file='input.dat',status='old',iostat=iovar,iomsg=iomsg_buf)
+    open(98,file=trim(input_file),status='old',iostat=iovar,iomsg=iomsg_buf)
     if(iovar /= 0) then
-      call fatal_error('Error in main: Cannot open input.dat: ' // trim(iomsg_buf))
+      call fatal_error('Error in main: Cannot open ' // trim(input_file) // ': ' // trim(iomsg_buf))
     end if
     read(98,nml=input,iostat=iovar,iomsg=iomsg_buf)
     if(iovar /= 0) then
       close(98)
-      call fatal_error('Error in main: Failed reading namelist from input.dat: ' // trim(iomsg_buf))
+      call fatal_error('Error in main: Failed reading namelist from ' // trim(input_file) // ': ' // trim(iomsg_buf))
     end if
     close(98)
   end if

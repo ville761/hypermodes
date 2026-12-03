@@ -638,6 +638,61 @@ atol = 1.0e-12
             self.assertLess(r2[1], 1.0e-5)
             self.assertGreater(r2[2], 1.0e-3)
 
+    def test_cli_input_file_argument(self):
+        cfg = f"""&input
+task = 1
+{BOLZA_PARAMS}
+N = 28
+nb1 = 20
+nr = 10
+lam0 = 3.5
+lam1 = 4.2
+dlam1 = 0.005
+dlam2 = 0.1
+nsig = 4
+nbi = 7
+sig0 = 0.1
+bisec = .true.
+tans = .true.
+rtol = 1.0e-12
+atol = 1.0e-12
+/
+"""
+        with tempfile.TemporaryDirectory(prefix="hypermodes_arg_") as tmpdir:
+            tmp = Path(tmpdir)
+            (tmp / "custom_bolza.dat").write_text(cfg)
+            proc = subprocess.run(
+                [str(HYPERMODES_BIN), "custom_bolza.dat"],
+                cwd=tmp,
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            eigs = [parse_float_tokens(ln) for ln in (tmp / "eig.000").read_text().splitlines() if ln.strip()]
+            self.assertEqual(len(eigs), 1)
+            self.assertAlmostEqual(eigs[0][0], 3.83888725884306, delta=1.0e-8)
+
+            proc_missing = subprocess.run(
+                [str(HYPERMODES_BIN), "no_such_input.dat"],
+                cwd=tmp,
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            self.assertNotEqual(proc_missing.returncode, 0)
+            self.assertIn("Input file not found", proc_missing.stderr)
+
+            proc_extra = subprocess.run(
+                [str(HYPERMODES_BIN), "custom_bolza.dat", "extra.dat"],
+                cwd=tmp,
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            self.assertNotEqual(proc_extra.returncode, 0)
+            self.assertIn("at most one command-line argument", proc_extra.stderr)
+
     def test_negative_invalid_pants_topology(self):
         bad_cases = [
             (

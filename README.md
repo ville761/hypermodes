@@ -46,7 +46,7 @@ This research and early development were funded by the Leverhulme grant F/00 261
 
 ## Usage
 
-`hypermodes` reads the Fortran `&input` namelist from `input.dat`:
+`hypermodes` reads the Fortran `&input` namelist from an optional command-line filename argument (`./hypermodes [input_file]`), defaulting to `input.dat` in the working directory:
 
 ```fortran
 &input
@@ -94,7 +94,7 @@ atol = 1.0e-12    ! Absolute tolerance for radial ODE Taylor solver
 
 ### Sample Input Files & Higher-Genus Examples
 
-Ready-to-run sample inputs are provided in `test/` (copy any file to `input.dat` in a working directory and run `hypermodes`):
+Ready-to-run sample inputs are provided in `test/` (pass directly as `./hypermodes test/<file>` from an output directory, or copy to `input.dat`):
 
 - [test/bolza_input.dat](test/bolza_input.dat) — Genus-2 Bolza surface ($\lambda \in [0, 20]$).
 - [test/klein_quartic_input.dat](test/klein_quartic_input.dat) — Genus-3 Klein quartic ($K_4$ pants decomposition, `chart_mode = 2`, $\lambda \in [0, 25]$).
