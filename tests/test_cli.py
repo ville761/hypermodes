@@ -527,6 +527,63 @@ atol = 1.0e-12
         self.assertTrue(all(s < 1.0e-4 for s in eigs[0][1:7]))
         self.assertGreater(eigs[0][7], 0.1)
 
+    def test_genus5_cube_cover_of_bolza(self):
+        base_cfg = """
+task = 1
+genus = 5
+chart_mode = 2
+ell(1:4) = 4.89690489535615158, 4.89690489535615158, 4.89690489535615158, 4.89690489535615158
+ell(5:12) = 3.05714183896199632, 3.05714183896199632, 3.05714183896199632, 3.05714183896199632, 3.05714183896199632, 3.05714183896199632, 3.05714183896199632, 3.05714183896199632
+twist(1:4) = 0.5, 0.5, 0.5, 0.5
+twist(5:12) = 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
+pants(:, 1) = 1, 9, 5
+pants(:, 2) = 1, 6, 10
+pants(:, 3) = 2, 11, 7
+pants(:, 4) = 2, 8, 12
+pants(:, 5) = 3, 10, 8
+pants(:, 6) = 3, 7, 9
+pants(:, 7) = 4, 12, 6
+pants(:, 8) = 4, 5, 11
+N = 26
+nb1 = 20
+nr = 10
+nsig = 8
+sig0 = 0.05
+tans = .true.
+rtol = 1.0e-12
+atol = 1.0e-12
+"""
+        proc0, out0 = run_hypermodes(
+            base_cfg + "lam0 = 0.70\nlam1 = 0.85\ndlam1 = 0.01\ndlam2 = 0.1\nnbi = 7\nbisec = .true.\n"
+        )
+        self.assertEqual(proc0.returncode, 0, proc0.stderr)
+        eigs0 = [parse_float_tokens(ln) for ln in out0["eig.000"].splitlines() if ln.strip()]
+        self.assertEqual(len(eigs0), 1)
+        self.assertAlmostEqual(eigs0[0][0], 0.7734715, delta=1.0e-5)
+        self.assertTrue(all(s < 1.0e-6 for s in eigs0[0][1:3]))
+        self.assertGreater(eigs0[0][3], 0.1)
+
+        proc1, out1 = run_hypermodes(
+            base_cfg + "lam0 = 3.75\nlam1 = 3.92\ndlam1 = 0.01\ndlam2 = 0.1\nnbi = 7\nbisec = .true.\n"
+        )
+        self.assertEqual(proc1.returncode, 0, proc1.stderr)
+        eigs1 = [parse_float_tokens(ln) for ln in out1["eig.000"].splitlines() if ln.strip()]
+        self.assertEqual(len(eigs1), 1)
+        self.assertAlmostEqual(eigs1[0][0], 3.83888725884306, delta=1.0e-6)
+        self.assertTrue(all(s < 1.0e-6 for s in eigs1[0][1:4]))
+        self.assertGreater(eigs1[0][4], 0.01)
+
+        for lam_ref, mult in [(5.35360134118940, 4), (8.24955482, 2)]:
+            with self.subTest(lam_ref=lam_ref, mult=mult):
+                proc_s, out_s = run_hypermodes(
+                    base_cfg
+                    + f"lam0 = {lam_ref:.15f}\nlam1 = {lam_ref:.15f}\ndlam1 = 0.1\ndlam2 = 0.1\nnbi = 1\nbisec = .false.\n"
+                )
+                self.assertEqual(proc_s.returncode, 0, proc_s.stderr)
+                sig_row = parse_float_tokens(out_s["sig.000"].splitlines()[0])[1:]
+                self.assertTrue(all(s < 1.0e-6 for s in sig_row[:mult]))
+                self.assertGreater(sig_row[mult], 1.0e-3)
+
     def test_negative_invalid_pants_topology(self):
         bad_cases = [
             (
