@@ -1,6 +1,6 @@
 # Stress Tests for `hypermodes`
 
-This document describes five challenging benchmark/stress-test cases designed to probe the numerical, topological, and spectral limits of `hypermodes`, provides ready-to-run namelist inputs in `test/`, and reports full numerical results for **Cases 1–3**, a `[0, 20]` windowed scan for **Case 4**, and a single-point smoke-test check for **Case 5**.
+This document describes five challenging benchmark/stress-test cases designed to probe the numerical, topological, and spectral limits of `hypermodes`, provides ready-to-run namelist inputs in `test/`, and reports full numerical results for **Cases 1–3** and **Case 5**, plus a `[0, 20]` windowed scan for **Case 4**.
 
 ---
 
@@ -127,3 +127,21 @@ $$\frac{\lambda_1}{\ell_p} \longrightarrow \frac{1}{2\pi^2} \approx 0.050661, \q
 - **Verified Smoke Test (`bisec = .false.` at $\lambda = 1.5$):** Both `S1` and `S2` completed in `0.14 s` (`rc = 0`), with all `8` singular values agreeing to `~1e-13`:
   - `S1 sig(1:5) = 0.0556792848851846, 0.0645930126068972, 0.0669058652863389, 0.0956592469555060, 0.100026323258830`
   - `S2 sig(1:5) = 0.0556792848852017, 0.0645930126068879, 0.0669058652863221, 0.0956592469554868, 0.100026323258843`
+- **Observed Full-Scan Results (`[0.0, 10.0]` on [buser_g8_deep_s1_input.dat](file:///Users/ville.uski/devel/hypermodes/test/buser_g8_deep_s1_input.dat) and [buser_g8_deep_s2_input.dat](file:///Users/ville.uski/devel/hypermodes/test/buser_g8_deep_s2_input.dat)):**
+  - `S1`: completed in **`163.19 s`** (`rc = 0`, `2455` scan rows in `sig.000`, `64` simple eigenvalues in `eig.000`, `max(sigma_1) = 5.167e-09`, minimum spectral gap `sigma_2 / sigma_1 = 3.666e+05`).
+  - `S2`: completed in **`178.73 s`** (`rc = 0`, `2455` scan rows in `sig.000`, `64` simple eigenvalues in `eig.000`, `max(sigma_1) = 5.170e-09`, minimum spectral gap `sigma_2 / sigma_1 = 3.664e+05`).
+  - **Sunada isospectral match:** `64 / 64` eigenvalues matched one-to-one (`0` multiplicity mismatches, compared against Weyl's leading term $N_{\text{Weyl}}(10) \approx (g - 1)\lambda = 70$) with `max |lam_S1 - lam_S2| = 1.952e-10` and `max relative diff = 3.590e-11`.
+
+| Index | `S1` $\lambda_n$ | `S1` $\sigma_1$ | `S2` $\lambda_n$ | `S2` $\sigma_1$ | $|\lambda_{n,S1} - \lambda_{n,S2}|$ |
+| :---: | :---: | :---: | :---: | :---: | :---: |
+| `1` | `0.270874474211` | `3.76e-10` | `0.270874474210` | `4.16e-10` | `5.01e-13` |
+| `2` | `0.285243410487` | `2.08e-10` | `0.285243410489` | `3.17e-10` | `1.83e-12` |
+| `3` | `0.794490963952` | `2.52e-10` | `0.794490963948` | `3.96e-10` | `3.36e-12` |
+| `4` | `0.804546779885` | `3.12e-10` | `0.804546779884` | `1.87e-10` | `1.02e-12` |
+| `5` | `1.288207383521` | `3.07e-10` | `1.288207383510` | `2.10e-10` | `1.07e-11` |
+| `...` | `...` | `...` | `...` | `...` | `...` |
+| `60` | `9.310811809665` | `1.37e-10` | `9.310811809664` | `1.11e-10` | `1.11e-12` |
+| `61` | `9.427789374916` | `1.71e-10` | `9.427789374912` | `1.45e-10` | `4.09e-12` |
+| `62` | `9.703882434682` | `1.35e-10` | `9.703882434704` | `1.78e-10` | `2.15e-11` |
+| `63` | `9.819680980897` | `1.34e-10` | `9.819680980925` | `2.69e-10` | `2.80e-11` |
+| `64` | `9.979219315950` | `3.14e-10` | `9.979219315976` | `2.86e-10` | `2.58e-11` |
