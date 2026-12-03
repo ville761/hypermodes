@@ -584,6 +584,60 @@ atol = 1.0e-12
                 self.assertTrue(all(s < 1.0e-6 for s in sig_row[:mult]))
                 self.assertGreater(sig_row[mult], 1.0e-3)
 
+    def test_buser_genus8_isospectral_pair(self):
+        def load_geom(filename):
+            lines = (REPO_ROOT / "test" / filename).read_text().splitlines()
+            return "\n".join(
+                ln for ln in lines
+                if ln.startswith(("genus =", "chart_mode =", "ell(", "twist(", "pants("))
+            )
+
+        geom1 = load_geom("buser_g8_s1_input.dat")
+        geom2 = load_geom("buser_g8_s2_input.dat")
+        tail = """
+task = 1
+N = 20
+nb1 = 16
+nr = 8
+nsig = 6
+sig0 = 0.05
+tans = .true.
+rtol = 1.0e-12
+atol = 1.0e-12
+"""
+        proc_s1, out_s1 = run_hypermodes(
+            f"{geom1}\n{tail}\nlam0 = 1.5\nlam1 = 1.5\ndlam1 = 0.1\ndlam2 = 0.1\nnbi = 1\nbisec = .false.\n"
+        )
+        proc_s2, out_s2 = run_hypermodes(
+            f"{geom2}\n{tail}\nlam0 = 1.5\nlam1 = 1.5\ndlam1 = 0.1\ndlam2 = 0.1\nnbi = 1\nbisec = .false.\n"
+        )
+        self.assertEqual(proc_s1.returncode, 0, proc_s1.stderr)
+        self.assertEqual(proc_s2.returncode, 0, proc_s2.stderr)
+        sig1 = parse_float_tokens(out_s1["sig.000"].splitlines()[0])[1:]
+        sig2 = parse_float_tokens(out_s2["sig.000"].splitlines()[0])[1:]
+        for a, b in zip(sig1, sig2):
+            self.assertAlmostEqual(a, b, delta=1.0e-10)
+
+        proc_e1, out_e1 = run_hypermodes(
+            f"{geom1}\n{tail}\nlam0 = 0.24\nlam1 = 0.32\ndlam1 = 0.005\ndlam2 = 0.05\nnbi = 7\nbisec = .true.\n"
+        )
+        proc_e2, out_e2 = run_hypermodes(
+            f"{geom2}\n{tail}\nlam0 = 0.24\nlam1 = 0.32\ndlam1 = 0.005\ndlam2 = 0.05\nnbi = 7\nbisec = .true.\n"
+        )
+        self.assertEqual(proc_e1.returncode, 0, proc_e1.stderr)
+        self.assertEqual(proc_e2.returncode, 0, proc_e2.stderr)
+        eigs1 = [parse_float_tokens(ln) for ln in out_e1["eig.000"].splitlines() if ln.strip()]
+        eigs2 = [parse_float_tokens(ln) for ln in out_e2["eig.000"].splitlines() if ln.strip()]
+        self.assertEqual(len(eigs1), 2)
+        self.assertEqual(len(eigs2), 2)
+        for r1, r2, expected in zip(eigs1, eigs2, [0.27087447, 0.28524341]):
+            self.assertAlmostEqual(r1[0], expected, delta=1.0e-5)
+            self.assertAlmostEqual(r1[0], r2[0], delta=1.0e-7)
+            self.assertLess(r1[1], 1.0e-5)
+            self.assertGreater(r1[2], 1.0e-3)
+            self.assertLess(r2[1], 1.0e-5)
+            self.assertGreater(r2[2], 1.0e-3)
+
     def test_negative_invalid_pants_topology(self):
         bad_cases = [
             (

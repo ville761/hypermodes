@@ -1,0 +1,41 @@
+! Sample input namelist for surface S1 of Buser's PSL(2,7) Fano-plane isospectral non-isometric pair (genus 8).
+! Constructed from 7 copies of an asymmetric genus-2 theta surface glued via the point stabilizer action of GL(3, F2).
+! Pair with test/buser_g8_s2_input.dat (line stabilizer action) — both yield identical Laplace spectra.
+! Copy to input.dat in a working directory and run ./hypermodes.
+&input
+task = 1
+genus = 8
+chart_mode = 2
+ell(1:21) = 5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 3.6, 3.6, 3.6, 3.6, 3.6, 3.6, 3.6, 3.0, 3.0, 3.0, 3.0, 3.0, 3.0, 3.0
+twist(1:21) = 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.2, 0.2, 0.2, 0.2, 0.2, 0.2, 0.2, -0.15, -0.15, -0.15, -0.15, -0.15, -0.15, -0.15
+pants(:, 1) = 1, 8, 15
+pants(:, 2) = 1, 21, 10
+pants(:, 3) = 2, 9, 16
+pants(:, 4) = 2, 20, 11
+pants(:, 5) = 3, 10, 17
+pants(:, 6) = 3, 15, 14
+pants(:, 7) = 4, 11, 18
+pants(:, 8) = 4, 18, 8
+pants(:, 9) = 5, 12, 19
+pants(:, 10) = 5, 17, 9
+pants(:, 11) = 6, 13, 20
+pants(:, 12) = 6, 16, 12
+pants(:, 13) = 7, 14, 21
+pants(:, 14) = 7, 19, 13
+N = 22
+nb1 = 18
+nr = 10
+lam0 = 0.2
+lam1 = 1.5
+dlam1 = 0.01
+dlam2 = 0.2
+ouf = 'sig'
+ouf2 = 'eig'
+nsig = 6
+nbi = 7
+sig0 = 0.05
+bisec = .true.
+tans = .true.
+rtol = 1.0e-12
+atol = 1.0e-12
+/
