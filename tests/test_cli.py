@@ -490,6 +490,43 @@ atol = 1.0e-12
         self.assertEqual(len(first_vals), 10)  # (x, y) + 8 orthonormal eigenfunctions
         self.assertTrue(any(abs(x) > 1.0e-3 for ln in psi_rows for x in parse_float_tokens(ln)[2:]))
 
+    def test_bring_surface_ground_state(self):
+        proc, out = run_hypermodes(
+            """
+task = 1
+genus = 4
+chart_mode = 2
+ell(1:9) = 6.367650371430214, 6.367650371430214, 6.367650371430214, 4.795655030616653, 4.795655030616653, 4.795655030616653, 4.795655030616653, 4.795655030616653, 4.795655030616653
+twist(1:9) = 0.0, 0.0, 0.0, 0.25, 0.25, 0.25, -0.25, -0.25, -0.25
+pants(:, 1) = 1, 4, 6
+pants(:, 2) = 1, 7, 9
+pants(:, 3) = 2, 5, 4
+pants(:, 4) = 2, 8, 7
+pants(:, 5) = 3, 6, 5
+pants(:, 6) = 3, 9, 8
+N = 22
+nb1 = 18
+nr = 8
+lam0 = 1.8
+lam1 = 2.05
+dlam1 = 0.01
+dlam2 = 0.1
+nsig = 8
+nbi = 7
+sig0 = 0.05
+bisec = .true.
+tans = .true.
+rtol = 1.0e-12
+atol = 1.0e-12
+"""
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        eigs = [parse_float_tokens(ln) for ln in out["eig.000"].splitlines() if ln.strip()]
+        self.assertEqual(len(eigs), 1)
+        self.assertAlmostEqual(eigs[0][0], 1.91690, delta=5.0e-4)
+        self.assertTrue(all(s < 1.0e-4 for s in eigs[0][1:7]))
+        self.assertGreater(eigs[0][7], 0.1)
+
     def test_negative_invalid_pants_topology(self):
         bad_cases = [
             (
