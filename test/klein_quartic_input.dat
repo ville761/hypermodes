@@ -1,0 +1,30 @@
+! Sample input namelist for the genus-3 Klein quartic surface (K_4 pants decomposition, Option B paired charts).
+! Copy to input.dat in a working directory and run ./hypermodes.
+! Set lam1 = 98.0 to reproduce all 28 distinct eigenvalues (total multiplicity 197) in test/klein_quartic_eigen.dat.
+&input
+task = 1
+genus = 3
+chart_mode = 2
+ell(1:6) = 3.93594624883033, 3.93594624883033, 3.93594624883033, 3.93594624883033, 3.93594624883033, 3.93594624883033
+twist(1:6) = 0.375, 0.375, 0.375, 0.375, 0.375, 0.375
+pants(:, 1) = 1, 2, 3
+pants(:, 2) = 1, 5, 4
+pants(:, 3) = 2, 4, 6
+pants(:, 4) = 3, 6, 5
+N = 32
+nb1 = 24
+nr = 10
+lam0 = 0.0
+lam1 = 25.0
+dlam1 = 0.005
+dlam2 = 0.2
+ouf = 'sig'
+ouf2 = 'eig'
+nsig = 12
+nbi = 7
+sig0 = 0.05
+bisec = .true.
+tans = .true.
+rtol = 1.0e-12
+atol = 1.0e-12
+/
