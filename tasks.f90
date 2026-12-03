@@ -38,7 +38,7 @@ integer, private :: ncom
 contains
 
 subroutine task1(ell1,ell2,ell3,t1,t2,t3,N,lam0,lam1,dlam1,dlam2,nb1,ouf,rc, &
-    nsig,bisec,nbi,sig0,ouf2,nr,rtol,atol,tans,genus,ell_arr,twist_arr,pants_arr,chart_mode)
+    nsig,bisec,nbi,sig0,ouf2,nr,rtol,atol,tans,genus,ell_arr,twist_arr,pants_arr,chart_mode,svd_mode)
   ! This routine can be called from the main routine. It searches for
   ! the eigenvalues of the Laplace operator on a hyperbolic surface
   ! given by MW - Fenchel-Nielsen parameters.
@@ -55,7 +55,7 @@ subroutine task1(ell1,ell2,ell3,t1,t2,t3,N,lam0,lam1,dlam1,dlam2,nb1,ouf,rc, &
   real(WP), intent(in) :: lam0,lam1,dlam1,dlam2,rc,sig0,rtol,atol
   character(len=*), intent(in) :: ouf,ouf2
   logical, intent(in) :: bisec,tans
-  integer, intent(in), optional :: genus, chart_mode
+  integer, intent(in), optional :: genus, chart_mode, svd_mode
   real(WP), dimension(:), intent(in), optional :: ell_arr, twist_arr
   integer, dimension(:,:), intent(in), optional :: pants_arr
 
@@ -109,7 +109,7 @@ subroutine task1(ell1,ell2,ell3,t1,t2,t3,N,lam0,lam1,dlam1,dlam2,nb1,ouf,rc, &
 
   ! initialize the surface
   if(present(genus)) then
-    call init_general(genus, ell_arr, twist_arr, pants_arr, N, nb1, nr, rc, rtol, atol, tans, chart_mode)
+    call init_general(genus, ell_arr, twist_arr, pants_arr, N, nb1, nr, rc, rtol, atol, tans, chart_mode, svd_mode)
   else
     call init(ell1,ell2,ell3,t1,t2,t3,N,nb1,nr,rc,rtol,atol,tans)
   end if
@@ -238,7 +238,7 @@ end subroutine task1
 
 
 subroutine task2(infile,ell1,ell2,ell3,t1,t2,t3,N,nb1,rc,nr, &
-  rtol,atol,tans,sig0,nsig,genus,ell_arr,twist_arr,pants_arr,chart_mode)
+  rtol,atol,tans,sig0,nsig,genus,ell_arr,twist_arr,pants_arr,chart_mode,svd_mode)
 
   !-----------------------------------------------------------------------------!
   ! This task  writes the eigenvectors obtained                                 !
@@ -257,7 +257,7 @@ subroutine task2(infile,ell1,ell2,ell3,t1,t2,t3,N,nb1,rc,nr, &
   real(WP), intent(in) :: rc,rtol,atol,sig0
   logical, intent(in) :: tans
   integer, intent(in) :: nsig
-  integer, intent(in), optional :: genus, chart_mode
+  integer, intent(in), optional :: genus, chart_mode, svd_mode
   real(WP), dimension(:), intent(in), optional :: ell_arr, twist_arr
   integer, dimension(:,:), intent(in), optional :: pants_arr
 
@@ -302,7 +302,7 @@ subroutine task2(infile,ell1,ell2,ell3,t1,t2,t3,N,nb1,rc,nr, &
 
   ! initialize the surface
   if(present(genus)) then
-    call init_general(genus, ell_arr, twist_arr, pants_arr, N, nb1, nr, rc, rtol, atol, tans, chart_mode)
+    call init_general(genus, ell_arr, twist_arr, pants_arr, N, nb1, nr, rc, rtol, atol, tans, chart_mode, svd_mode)
   else
     call init(ell1,ell2,ell3,t1,t2,t3,N,nb1,nr,rc,rtol,atol,tans)
   end if
@@ -330,7 +330,7 @@ end subroutine task2
 
 
 subroutine task3(ell1,ell2,ell3,t1,t2,t3,dlam,N,nb1,rc, &
-    nsig,nbi,ouf2,ouf3,nr,rtol,atol,tans,genus,ell_arr,twist_arr,pants_arr,chart_mode)
+    nsig,nbi,ouf2,ouf3,nr,rtol,atol,tans,genus,ell_arr,twist_arr,pants_arr,chart_mode,svd_mode)
 
   ! this routine takes previously calculated eigenvalues, and tries to refine
   ! them.
@@ -345,7 +345,7 @@ subroutine task3(ell1,ell2,ell3,t1,t2,t3,dlam,N,nb1,rc, &
   character(len=*), intent(in) :: ouf2,ouf3
   real(WP), intent(in) :: rc,rtol,atol,dlam
   logical, intent(in) :: tans
-  integer, intent(in), optional :: genus, chart_mode
+  integer, intent(in), optional :: genus, chart_mode, svd_mode
   real(WP), dimension(:), intent(in), optional :: ell_arr, twist_arr
   integer, dimension(:,:), intent(in), optional :: pants_arr
 
@@ -440,7 +440,7 @@ subroutine task3(ell1,ell2,ell3,t1,t2,t3,dlam,N,nb1,rc, &
 
   ! initialize the surface
   if(present(genus)) then
-    call init_general(genus, ell_arr, twist_arr, pants_arr, N, nb1, nr, rc, rtol, atol, tans, chart_mode)
+    call init_general(genus, ell_arr, twist_arr, pants_arr, N, nb1, nr, rc, rtol, atol, tans, chart_mode, svd_mode)
   else
     call init(ell1,ell2,ell3,t1,t2,t3,N,nb1,nr,rc,rtol,atol,tans)
   end if
@@ -496,7 +496,7 @@ end subroutine task3
 
 
 subroutine task4(infile,ouf4,ell1,ell2,ell3,t1,t2,t3,N,nb1,rc,nr, &
-  rtol,atol,tans,sig0,nsig,ilam0,genus,ell_arr,twist_arr,pants_arr,chart_mode)
+  rtol,atol,tans,sig0,nsig,ilam0,genus,ell_arr,twist_arr,pants_arr,chart_mode,svd_mode)
 
   !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
   !This gives an error estimate for a given list of eigenvalues!
@@ -514,7 +514,7 @@ subroutine task4(infile,ouf4,ell1,ell2,ell3,t1,t2,t3,N,nb1,rc,nr, &
   real(WP), intent(in) :: rc,rtol,atol,sig0
   logical, intent(in) :: tans
   integer, intent(in) :: nsig
-  integer, intent(in), optional :: ilam0, genus, chart_mode
+  integer, intent(in), optional :: ilam0, genus, chart_mode, svd_mode
   real(WP), dimension(:), intent(in), optional :: ell_arr, twist_arr
   integer, dimension(:,:), intent(in), optional :: pants_arr
   
@@ -588,7 +588,7 @@ subroutine task4(infile,ouf4,ell1,ell2,ell3,t1,t2,t3,N,nb1,rc,nr, &
 
   ! initialize the surface
   if(present(genus)) then
-    call init_general(genus, ell_arr, twist_arr, pants_arr, N, nb1, nr, rc, rtol, atol, tans, chart_mode)
+    call init_general(genus, ell_arr, twist_arr, pants_arr, N, nb1, nr, rc, rtol, atol, tans, chart_mode, svd_mode)
   else
     call init(ell1,ell2,ell3,t1,t2,t3,N,nb1,nr,rc,rtol,atol,tans)
   end if
@@ -619,7 +619,7 @@ end subroutine task4
 
 
 subroutine task5(infile,dataoutfile,ell1,ell2,ell3,t1,t2,t3,N,nb1,rc,nsig,nr, &
-  rtol,atol,dl,sig0,tans,genus,ell_arr,twist_arr,pants_arr,chart_mode)
+  rtol,atol,dl,sig0,tans,genus,ell_arr,twist_arr,pants_arr,chart_mode,svd_mode)
 
   !--------------------------------------------------------------!
   ! This routine can be called from the main routine. It takes a !
@@ -640,7 +640,7 @@ subroutine task5(infile,dataoutfile,ell1,ell2,ell3,t1,t2,t3,N,nb1,rc,nsig,nr, &
   integer, intent(in) :: nsig, N, nb1, nr
   real(WP), intent(in) :: rc,rtol,atol,dl,sig0
   logical, intent(in) :: tans
-  integer, intent(in), optional :: genus, chart_mode
+  integer, intent(in), optional :: genus, chart_mode, svd_mode
   real(WP), dimension(:), intent(in), optional :: ell_arr, twist_arr
   integer, dimension(:,:), intent(in), optional :: pants_arr
 
@@ -685,7 +685,7 @@ subroutine task5(infile,dataoutfile,ell1,ell2,ell3,t1,t2,t3,N,nb1,rc,nsig,nr, &
 
   ! initialize the surface
   if(present(genus)) then
-    call init_general(genus, ell_arr, twist_arr, pants_arr, N, nb1, nr, rc, rtol, atol, tans, chart_mode)
+    call init_general(genus, ell_arr, twist_arr, pants_arr, N, nb1, nr, rc, rtol, atol, tans, chart_mode, svd_mode)
   else
     call init(ell1,ell2,ell3,t1,t2,t3,N,nb1,nr,rc,rtol,atol,tans)
   end if

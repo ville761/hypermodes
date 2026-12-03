@@ -55,6 +55,8 @@ task = 1          ! 1=eigenvalue search, 2=eigenvector Fourier coeffs, 3=refine 
 genus = 2         ! Surface genus (2..20; default 2 uses legacy genus-2 path unless pants is given)
 chart_mode = 0    ! 0=legacy (genus=2 without pants), 1=Option A (2g-2 pants charts),
                   ! 2=Option B (paired cylinder charts, g-1 charts for bridgeless graphs)
+svd_mode = 0      ! 0=auto (sparse LOBPCG when ncharts >= 4 and N_col > 500),
+                  ! 1=dense block-RB SVD, 2=block-sparse preconditioned LOBPCG SVD
 
 ! --- General higher-genus Fenchel-Nielsen inputs (used when genus >= 3, chart_mode /= 0, or pants is set) ---
 ell(1:3g-3) = ... ! Cuff geodesic lengths (> 0) for cuffs 1..3g-3

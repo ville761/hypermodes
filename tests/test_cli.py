@@ -606,23 +606,29 @@ rtol = 1.0e-12
 atol = 1.0e-12
 """
         proc_s1, out_s1 = run_hypermodes(
-            f"{geom1}\n{tail}\nlam0 = 1.5\nlam1 = 1.5\ndlam1 = 0.1\ndlam2 = 0.1\nnbi = 1\nbisec = .false.\n"
+            f"{geom1}\n{tail}\nsvd_mode = 1\nlam0 = 1.5\nlam1 = 1.5\ndlam1 = 0.1\ndlam2 = 0.1\nnbi = 1\nbisec = .false.\n"
+        )
+        proc_s1_sp, out_s1_sp = run_hypermodes(
+            f"{geom1}\n{tail}\nsvd_mode = 2\nlam0 = 1.5\nlam1 = 1.5\ndlam1 = 0.1\ndlam2 = 0.1\nnbi = 1\nbisec = .false.\n"
         )
         proc_s2, out_s2 = run_hypermodes(
-            f"{geom2}\n{tail}\nlam0 = 1.5\nlam1 = 1.5\ndlam1 = 0.1\ndlam2 = 0.1\nnbi = 1\nbisec = .false.\n"
+            f"{geom2}\n{tail}\nsvd_mode = 2\nlam0 = 1.5\nlam1 = 1.5\ndlam1 = 0.1\ndlam2 = 0.1\nnbi = 1\nbisec = .false.\n"
         )
         self.assertEqual(proc_s1.returncode, 0, proc_s1.stderr)
+        self.assertEqual(proc_s1_sp.returncode, 0, proc_s1_sp.stderr)
         self.assertEqual(proc_s2.returncode, 0, proc_s2.stderr)
         sig1 = parse_float_tokens(out_s1["sig.000"].splitlines()[0])[1:]
+        sig1_sp = parse_float_tokens(out_s1_sp["sig.000"].splitlines()[0])[1:]
         sig2 = parse_float_tokens(out_s2["sig.000"].splitlines()[0])[1:]
-        for a, b in zip(sig1, sig2):
-            self.assertAlmostEqual(a, b, delta=1.0e-10)
+        for a, b, c in zip(sig1, sig1_sp, sig2):
+            self.assertAlmostEqual(a, b, delta=1.0e-8)
+            self.assertAlmostEqual(b, c, delta=1.0e-8)
 
         proc_e1, out_e1 = run_hypermodes(
-            f"{geom1}\n{tail}\nlam0 = 0.24\nlam1 = 0.32\ndlam1 = 0.005\ndlam2 = 0.05\nnbi = 7\nbisec = .true.\n"
+            f"{geom1}\n{tail}\nsvd_mode = 2\nlam0 = 0.24\nlam1 = 0.32\ndlam1 = 0.005\ndlam2 = 0.05\nnbi = 7\nbisec = .true.\n"
         )
         proc_e2, out_e2 = run_hypermodes(
-            f"{geom2}\n{tail}\nlam0 = 0.24\nlam1 = 0.32\ndlam1 = 0.005\ndlam2 = 0.05\nnbi = 7\nbisec = .true.\n"
+            f"{geom2}\n{tail}\nsvd_mode = 2\nlam0 = 0.24\nlam1 = 0.32\ndlam1 = 0.005\ndlam2 = 0.05\nnbi = 7\nbisec = .true.\n"
         )
         self.assertEqual(proc_e1.returncode, 0, proc_e1.stderr)
         self.assertEqual(proc_e2.returncode, 0, proc_e2.stderr)

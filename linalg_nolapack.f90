@@ -51,7 +51,8 @@ module linalg
   public :: norm, qr0, qr_r, subspace_svd, subspace_svd_rb, rsvddcmp, dagger, rlinsolve, idmat, &
             svdlist, colpivot, permute, invpermute, normalize, proj, &
             gramschmidt, diag, inv3x3, evtri, &
-            bidiag, eigval, svddcmp, eigval2, inv2x2
+            bidiag, eigval, svddcmp, eigval2, inv2x2, &
+            tri_solve_upper, chol_factor_spd, chol_solve_spd, gemm_add, syrk_add
  
   contains
 
@@ -1179,5 +1180,109 @@ subroutine rsvddcmpr(A,s,v)
     x = zero
     return
   end function eigval2
+
+  subroutine tri_solve_upper(R, X, trans)
+    ! Solve op(R) * Y = X in place for upper-triangular R (trans = 'N' or 'T').
+    real(WP), dimension(:,:), intent(in) :: R
+    real(WP), dimension(:,:), intent(inout) :: X
+    character(len=1), intent(in) :: trans
+    integer :: n, k, i, j, col
+
+    n = size(R, 1)
+    k = size(X, 2)
+    if(size(R, 2) /= n .or. size(X, 1) /= n) then
+      call fatal_error('Error in tri_solve_upper: Dimension mismatch.')
+    end if
+    if(n == 0 .or. k == 0) return
+
+    if(trans == 'T' .or. trans == 't') then
+      do col = 1, k
+        do i = 1, n
+          do j = 1, i - 1
+            X(i, col) = X(i, col) - R(j, i) * X(j, col)
+          end do
+          X(i, col) = X(i, col) / R(i, i)
+        end do
+      end do
+    else
+      do col = 1, k
+        do i = n, 1, -1
+          do j = i + 1, n
+            X(i, col) = X(i, col) - R(i, j) * X(j, col)
+          end do
+          X(i, col) = X(i, col) / R(i, i)
+        end do
+      end do
+    end if
+  end subroutine tri_solve_upper
+
+  subroutine chol_factor_spd(H, info)
+    ! In-place upper Cholesky factorization H = U^T * U.
+    real(WP), dimension(:,:), intent(inout) :: H
+    integer, intent(out) :: info
+    integer :: n, i, j
+    real(WP) :: s
+
+    n = size(H, 1)
+    if(size(H, 2) /= n) then
+      call fatal_error('Error in chol_factor_spd: Matrix must be square.')
+    end if
+    info = 0
+    do j = 1, n
+      s = H(j, j) - dot_product(H(1:j-1, j), H(1:j-1, j))
+      if(s <= zero) then
+        info = j
+        return
+      end if
+      H(j, j) = sqrt(s)
+      do i = j + 1, n
+        H(j, i) = (H(j, i) - dot_product(H(1:j-1, j), H(1:j-1, i))) / H(j, j)
+      end do
+    end do
+  end subroutine chol_factor_spd
+
+  subroutine chol_solve_spd(U, X)
+    ! Solve U^T * U * Y = X in place given upper Cholesky factor U.
+    real(WP), dimension(:,:), intent(in) :: U
+    real(WP), dimension(:,:), intent(inout) :: X
+    call tri_solve_upper(U, X, 'T')
+    call tri_solve_upper(U, X, 'N')
+  end subroutine chol_solve_spd
+
+  subroutine gemm_add(transa, transb, alpha, A, B, beta, C)
+    ! Compute C = alpha * op(A) * op(B) + beta * C.
+    character(len=1), intent(in) :: transa, transb
+    real(WP), intent(in) :: alpha, beta
+    real(WP), dimension(:,:), intent(in) :: A, B
+    real(WP), dimension(:,:), intent(inout) :: C
+    real(WP), dimension(:,:), allocatable :: tmp
+    logical :: ta, tb
+
+    ta = (transa == 'T' .or. transa == 't')
+    tb = (transb == 'T' .or. transb == 't')
+    allocate(tmp(size(C, 1), size(C, 2)))
+    if(.not. ta .and. .not. tb) then
+      tmp = matmul(A, B)
+    else if(ta .and. .not. tb) then
+      tmp = matmul(transpose(A), B)
+    else if(.not. ta .and. tb) then
+      tmp = matmul(A, transpose(B))
+    else
+      tmp = matmul(transpose(A), transpose(B))
+    end if
+    if(beta == zero) then
+      C = alpha * tmp
+    else
+      C = alpha * tmp + beta * C
+    end if
+    deallocate(tmp)
+  end subroutine gemm_add
+
+  subroutine syrk_add(A, H)
+    ! Update symmetric matrix H = H + A^T * A.
+    real(WP), dimension(:,:), intent(in) :: A
+    real(WP), dimension(:,:), intent(inout) :: H
+    H = H + matmul(transpose(A), A)
+  end subroutine syrk_add
 
 end module linalg

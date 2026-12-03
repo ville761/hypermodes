@@ -47,7 +47,8 @@ module linalg
   public :: norm, qr0, qr_r, subspace_svd, subspace_svd_rb, dagger, idmat, svdlist, &
             colpivot, permute, invpermute, normalize, svddcmp, proj, proj2, &
             gramschmidt, eigval, diag, invmul, inv3x3, eigval2, rlinsolve, &
-            pseudoinverse,inv2x2, rsvddcmp
+            pseudoinverse, inv2x2, rsvddcmp, tri_solve_upper, chol_factor_spd, &
+            chol_solve_spd, gemm_add, syrk_add
 
   ! Reusable LAPACK scratch buffers (grown on demand across calls)
   real(WP), dimension(:), allocatable, private :: ws_work, ws_tau, ws_sig
@@ -1563,5 +1564,117 @@ subroutine rsvddcmpc(A,s,v)
     deallocate(u,s,v)
     return
   end function pseudoinverse
+
+  subroutine tri_solve_upper(R, X, trans)
+    ! Solve op(R) * Y = X in place for upper-triangular R (trans = 'N' or 'T').
+    real(WP), dimension(:,:), intent(in) :: R
+    real(WP), dimension(:,:), intent(inout) :: X
+    character(len=1), intent(in) :: trans
+    integer(LAPACK_INT) :: n, k
+    external :: DTRSM
+
+    n = int(size(R, 1), LAPACK_INT)
+    k = int(size(X, 2), LAPACK_INT)
+    if(size(R, 2) /= int(n) .or. size(X, 1) /= int(n)) then
+      call fatal_error('Error in tri_solve_upper: Dimension mismatch.')
+    end if
+    if(n == 0_LAPACK_INT .or. k == 0_LAPACK_INT) return
+    call DTRSM('L', 'U', trans, 'N', n, k, one, R, n, X, n)
+  end subroutine tri_solve_upper
+
+  subroutine chol_factor_spd(H, info)
+    ! In-place upper Cholesky factorization H = U^T * U.
+    real(WP), dimension(:,:), intent(inout) :: H
+    integer, intent(out) :: info
+    integer(LAPACK_INT) :: n, info_lp
+    external :: DPOTRF
+
+    n = int(size(H, 1), LAPACK_INT)
+    if(size(H, 2) /= int(n)) then
+      call fatal_error('Error in chol_factor_spd: Matrix must be square.')
+    end if
+    if(n == 0_LAPACK_INT) then
+      info = 0
+      return
+    end if
+    call DPOTRF('U', n, H, n, info_lp)
+    info = int(info_lp)
+  end subroutine chol_factor_spd
+
+  subroutine chol_solve_spd(U, X)
+    ! Solve U^T * U * Y = X in place given upper Cholesky factor U.
+    real(WP), dimension(:,:), intent(in) :: U
+    real(WP), dimension(:,:), intent(inout) :: X
+    integer(LAPACK_INT) :: n, k, info_lp
+    external :: DPOTRS
+
+    n = int(size(U, 1), LAPACK_INT)
+    k = int(size(X, 2), LAPACK_INT)
+    if(size(U, 2) /= int(n) .or. size(X, 1) /= int(n)) then
+      call fatal_error('Error in chol_solve_spd: Dimension mismatch.')
+    end if
+    if(n == 0_LAPACK_INT .or. k == 0_LAPACK_INT) return
+    call DPOTRS('U', n, k, U, n, X, n, info_lp)
+    if(info_lp /= 0_LAPACK_INT) then
+      call fatal_error('Error in chol_solve_spd: DPOTRS failed.')
+    end if
+  end subroutine chol_solve_spd
+
+  subroutine gemm_add(transa, transb, alpha, A, B, beta, C)
+    ! Compute C = alpha * op(A) * op(B) + beta * C via BLAS DGEMM.
+    character(len=1), intent(in) :: transa, transb
+    real(WP), intent(in) :: alpha, beta
+    real(WP), dimension(:,:), intent(in) :: A, B
+    real(WP), dimension(:,:), intent(inout) :: C
+    integer(LAPACK_INT) :: m, n, k, ka, kb, lda, ldb, ldc
+    external :: DGEMM
+
+    lda = max(1_LAPACK_INT, int(size(A, 1), LAPACK_INT))
+    ldb = max(1_LAPACK_INT, int(size(B, 1), LAPACK_INT))
+    ldc = max(1_LAPACK_INT, int(size(C, 1), LAPACK_INT))
+    m = int(size(C, 1), LAPACK_INT)
+    n = int(size(C, 2), LAPACK_INT)
+    ka = merge(int(size(A, 1), LAPACK_INT), int(size(A, 2), LAPACK_INT), transa == 'T' .or. transa == 't')
+    kb = merge(int(size(B, 2), LAPACK_INT), int(size(B, 1), LAPACK_INT), transb == 'T' .or. transb == 't')
+    if(ka /= kb) then
+      call fatal_error('Error in gemm_add: Inner dimension mismatch.')
+    end if
+    k = ka
+    if(m == 0_LAPACK_INT .or. n == 0_LAPACK_INT) return
+    if(k == 0_LAPACK_INT) then
+      if(beta == zero) then
+        C = zero
+      else
+        C = beta * C
+      end if
+      return
+    end if
+    call DGEMM(transa, transb, m, n, k, alpha, A, lda, B, ldb, beta, C, ldc)
+  end subroutine gemm_add
+
+  subroutine syrk_add(A, H)
+    ! Update symmetric matrix H = H + A^T * A using DSYRK.
+    real(WP), dimension(:,:), intent(in) :: A
+    real(WP), dimension(:,:), intent(inout) :: H
+    integer(LAPACK_INT) :: m, n, lda, ldh
+    integer :: i, j, n_int
+    external :: DSYRK
+
+    m = int(size(A, 1), LAPACK_INT)
+    n = int(size(A, 2), LAPACK_INT)
+    n_int = int(n)
+    if(size(H, 1) /= n_int .or. size(H, 2) /= n_int) then
+      call fatal_error('Error in syrk_add: Dimension mismatch.')
+    end if
+    if(m == 0_LAPACK_INT .or. n == 0_LAPACK_INT) return
+    lda = m
+    ldh = n
+    call DSYRK('U', 'T', n, m, one, A, lda, one, H, ldh)
+    do j = 1, n_int
+      do i = 1, j - 1
+        H(j, i) = H(i, j)
+      end do
+    end do
+  end subroutine syrk_add
 
 end module linalg

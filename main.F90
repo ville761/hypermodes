@@ -44,7 +44,7 @@ program emodes
   real(WP) :: dl ! size of unit cell for plotting
   integer :: N, nb1, nsig, nbi, ns, nr, task, iovar
   integer :: ierr,my_id,nthreads
-  integer :: genus, chart_mode, npants, ncuffs, nargs, arg_len, arg_stat
+  integer :: genus, chart_mode, svd_mode, npants, ncuffs, nargs, arg_len, arg_stat
   real(WP) :: ell(MAX_CUFFS), twist(MAX_CUFFS)
   integer :: pants(3, MAX_PANTS)
   real(WP) :: lam0,lam1,dlam1,dlam2,rc,sig0,rtol,atol,lam02,lam12,d,ld,p(6),Lp
@@ -56,7 +56,7 @@ program emodes
   ! input parameters
   namelist /input/ell1,ell2,ell3,t1,t2,t3,N,lam0,lam1,dlam1,dlam2,nb1,ouf, &
     nsig,bisec,nbi,sig0,ouf2,nr,rtol,atol,dl,task,tans, &
-    ouf3,Lp, ouf4, genus, ell, twist, pants, chart_mode
+    ouf3,Lp, ouf4, genus, ell, twist, pants, chart_mode, svd_mode
 
 #if MPI==1
   call MPI_INIT(ierr)
@@ -141,6 +141,7 @@ program emodes
   ! higher-genus multi-chart defaults (inactive when kept at defaults on g=2)
   genus = 2
   chart_mode = 0
+  svd_mode = 0
   ell = -one
   twist = zero
   pants = 0
@@ -197,7 +198,7 @@ program emodes
     call fatal_error('Error in input.dat: dl must be > 0 for task 5.')
   end if
 
-  use_general = (genus /= 2 .or. any(pants /= 0) .or. any(ell > zero) .or. chart_mode /= 0)
+  use_general = (genus /= 2 .or. any(pants /= 0) .or. any(ell > zero) .or. chart_mode /= 0 .or. svd_mode /= 0)
 
   if(use_general) then
     if(genus < 2 .or. genus > MAX_GENUS) then
@@ -250,7 +251,7 @@ program emodes
         call task1(ell1,ell2,ell3,t1,t2,t3,N,lam02,lam12,dlam1,dlam2,nb1,sigf,rc, &
           nsig,bisec,nbi,sig0,eigf,nr,rtol,atol,tans, &
           genus=genus,ell_arr=ell(1:ncuffs),twist_arr=twist(1:ncuffs), &
-          pants_arr=pants(:,1:npants),chart_mode=chart_mode)
+          pants_arr=pants(:,1:npants),chart_mode=chart_mode,svd_mode=svd_mode)
       else
         call task1(ell1,ell2,ell3,t1,t2,t3,N,lam02,lam12,dlam1,dlam2,nb1,sigf,rc, &
           nsig,bisec,nbi,sig0,eigf,nr,rtol,atol,tans)
@@ -263,7 +264,7 @@ program emodes
       if(use_general) then
         call task2(ouf2,ell1,ell2,ell3,t1,t2,t3,N,nb1,rc,nr,rtol,atol, &
           tans,sig0,nsig,genus=genus,ell_arr=ell(1:ncuffs), &
-          twist_arr=twist(1:ncuffs),pants_arr=pants(:,1:npants),chart_mode=chart_mode)
+          twist_arr=twist(1:ncuffs),pants_arr=pants(:,1:npants),chart_mode=chart_mode,svd_mode=svd_mode)
       else
         call task2(ouf2,ell1,ell2,ell3,t1,t2,t3,N,nb1,rc,nr,rtol,atol, &
           tans,sig0,nsig)
@@ -272,7 +273,7 @@ program emodes
       if(use_general) then
         call task3(ell1,ell2,ell3,t1,t2,t3,dlam1,N,nb1,rc, &
           nsig,nbi,ouf2,ouf3,nr,rtol,atol,tans,genus=genus,ell_arr=ell(1:ncuffs), &
-          twist_arr=twist(1:ncuffs),pants_arr=pants(:,1:npants),chart_mode=chart_mode)
+          twist_arr=twist(1:ncuffs),pants_arr=pants(:,1:npants),chart_mode=chart_mode,svd_mode=svd_mode)
       else
         call task3(ell1,ell2,ell3,t1,t2,t3,dlam1,N,nb1,rc, &
           nsig,nbi,ouf2,ouf3,nr,rtol,atol,tans)
@@ -281,7 +282,7 @@ program emodes
       if(use_general) then
         call task4(ouf2,ouf4,ell1,ell2,ell3,t1,t2,t3,N,nb1,rc,nr,rtol,atol, &
           tans,sig0,nsig,genus=genus,ell_arr=ell(1:ncuffs), &
-          twist_arr=twist(1:ncuffs),pants_arr=pants(:,1:npants),chart_mode=chart_mode)
+          twist_arr=twist(1:ncuffs),pants_arr=pants(:,1:npants),chart_mode=chart_mode,svd_mode=svd_mode)
       else
         call task4(ouf2,ouf4,ell1,ell2,ell3,t1,t2,t3,N,nb1,rc,nr,rtol,atol, &
           tans,sig0,nsig)
@@ -290,7 +291,7 @@ program emodes
       if(use_general) then
         call task5(ouf2,ouf5,ell1,ell2,ell3,t1,t2,t3,N,nb1,rc,nsig,nr,rtol,atol, &
           dl,sig0,tans,genus=genus,ell_arr=ell(1:ncuffs), &
-          twist_arr=twist(1:ncuffs),pants_arr=pants(:,1:npants),chart_mode=chart_mode)
+          twist_arr=twist(1:ncuffs),pants_arr=pants(:,1:npants),chart_mode=chart_mode,svd_mode=svd_mode)
       else
         call task5(ouf2,ouf5,ell1,ell2,ell3,t1,t2,t3,N,nb1,rc,nsig,nr,rtol,atol, &
           dl,sig0,tans)

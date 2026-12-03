@@ -105,7 +105,22 @@ module surface
     complex(WP), dimension(:), allocatable :: zgrid
   end type grid_chunk_t
 
+  type, private :: eval_buf_t
+    real(WP), dimension(:,:), allocatable :: f_b, dfn_b, dftan_b
+    real(WP), dimension(:,:), allocatable :: u_w, dn_w
+  end type eval_buf_t
+
+  type, private :: seam_block_t
+    logical :: same_chart = .false.
+    real(WP), dimension(:,:), allocatable :: A1, A2
+  end type seam_block_t
+
+  type, private :: chart_rb_t
+    real(WP), dimension(:,:), allocatable :: R, P_chol
+  end type chart_rb_t
+
   logical, private :: is_legacy_mode = .true.
+  integer, private :: multi_svd_mode = 0
   type(surface_t), private :: surf
   type(grid_chunk_t), dimension(:), allocatable, private :: multi_grid
   logical, private :: multi_grid_ready = .false.
@@ -2435,7 +2450,7 @@ subroutine tocomplex(x,y)
   end subroutine apply_left_half_transform
 
   subroutine init_general(genus_, ell_, twist_, pants_, n_, nb1_, nr_, rc_, &
-      rtol_, atol_, tans_, chart_mode_)
+      rtol_, atol_, tans_, chart_mode_, svd_mode_)
     ! Initialize arbitrary genus >= 2 surface using derived-type multi-chart decomposition.
     use util, only : sort, acosh, asinh, gauss_legendre
     use fermi, only : rect2fermi, vect2fermi
@@ -2444,7 +2459,7 @@ subroutine tocomplex(x,y)
     integer, dimension(:,:), intent(in) :: pants_
     real(WP), intent(in) :: rc_, rtol_, atol_
     logical, intent(in) :: tans_
-    integer, intent(in), optional :: chart_mode_
+    integer, intent(in), optional :: chart_mode_, svd_mode_
 
     integer :: mode, P, C, K, p_idx, p_r, p_l, j_max, j, cuff_id, seam_idx, ib, npts
     integer :: p1, p2, s1_loc, s2_loc, c1, c2, irow, stride, col_cur, tot_pts
@@ -2473,6 +2488,11 @@ subroutine tocomplex(x,y)
     if(mode == 0) mode = 1
     if(mode /= 1 .and. mode /= 2) then
       call fatal_error('Error in surface::init_general: Unsupported chart_mode (must be 0, 1, or 2).')
+    end if
+    multi_svd_mode = 0
+    if(present(svd_mode_)) multi_svd_mode = svd_mode_
+    if(multi_svd_mode < 0 .or. multi_svd_mode > 2) then
+      call fatal_error('Error in surface::init_general: Unsupported svd_mode (must be 0, 1, or 2).')
     end if
 
     is_legacy_mode = .false.
@@ -2870,41 +2890,32 @@ subroutine tocomplex(x,y)
     write(*,*) surf%LL
   end subroutine init_general
 
-  subroutine assemble_multi_chart(lam, A_loc, RB_loc, w_in, sw_u, sw_dn)
-    ! Thread-safe multi-chart assembly: builds A_loc and block-diagonal RB_loc, or Green's trace vectors.
+  logical function use_sparse_svd()
+    ! Return true when multi-chart assembly should use the block-sparse preconditioned LOBPCG SVD solver.
+    if(multi_svd_mode == 2) then
+      use_sparse_svd = .true.
+    else if(multi_svd_mode == 1) then
+      use_sparse_svd = .false.
+    else
+      use_sparse_svd = (surf%ncharts >= 4 .and. surf%n2 > 500)
+    end if
+  end function use_sparse_svd
+
+  subroutine eval_multi_chart_basis(lam, need_dftan, ev)
+    ! Evaluate per-chart normalized radial/Fourier basis matrices and outward/tangential boundary derivatives.
     use basis, only : rfun_chart_modes
-    use linalg, only : qr_r
     real(WP), intent(in) :: lam
-    real(WP), dimension(:,:), intent(out), optional :: A_loc, RB_loc
-    real(WP), dimension(:,:), intent(in), optional :: w_in
-    real(WP), dimension(:,:), intent(out), optional :: sw_u, sw_dn
+    logical, intent(in) :: need_dftan
+    type(eval_buf_t), dimension(:), allocatable, intent(out) :: ev
 
-    type :: eval_buf_t
-      real(WP), dimension(:,:), allocatable :: f_b, dfn_b, dftan_b
-      real(WP), dimension(:,:), allocatable :: u_w, dn_w
-    end type eval_buf_t
-
-    type(eval_buf_t), dimension(:), allocatable :: ev
     real(WP), dimension(:), allocatable :: p1, dp1, p2, dp2
-    real(WP), dimension(:,:), allocatable :: dfr_b, dft_b, B_k
-    integer :: k, m, ib, Nk, n2k, nbp, nrc, nall, c0, c1_idx, cs, ce
-    integer :: s, ar, stride, i1, i2, br1, br2, c_a, c_b, isig, pos, tot_pts
+    real(WP), dimension(:,:), allocatable :: dfr_b, dft_b
+    integer :: k, m, ib, Nk, n2k, nbp, nrc, nall, c0, c1_idx
     integer :: ierr_any, ierr_loc
-    real(WP) :: freq, sw
+    real(WP) :: freq
 
     allocate(ev(surf%ncharts))
     ierr_any = 0
-
-    if(present(A_loc)) then
-      A_loc = zero
-      RB_loc = zero
-    end if
-    isig = 0
-    if(present(w_in)) then
-      isig = size(w_in, 2)
-      sw_u = zero
-      sw_dn = zero
-    end if
 
     do k = 1, surf%ncharts
       Nk = surf%charts(k)%N_k
@@ -2917,7 +2928,7 @@ subroutine tocomplex(x,y)
 
       allocate(ev(k)%f_b(nbp, n2k), ev(k)%dfn_b(nbp, n2k))
       allocate(dfr_b(nbp, n2k), dft_b(nbp, n2k))
-      if(tans .and. present(A_loc)) allocate(ev(k)%dftan_b(nbp, n2k))
+      if(need_dftan) allocate(ev(k)%dftan_b(nbp, n2k))
 
 !$omp parallel do if(.not. omp_in_parallel()) default(shared) private(m,p1,dp1,p2,dp2,freq,ierr_loc) reduction(max:ierr_any) schedule(dynamic,1)
       do m = 0, Nk
@@ -2958,27 +2969,106 @@ subroutine tocomplex(x,y)
 
       if(ierr_any /= 0) then
         deallocate(dfr_b, dft_b)
-        call fatal_error('Error in surface::assemble_multi_chart: Radial ODE integration failed.')
+        call free_eval_buf(ev)
+        call fatal_error('Error in surface::eval_multi_chart_basis: Radial ODE integration failed.')
       end if
 
       do ib = 1, nbp
         ev(k)%dfn_b(ib, :) = dfr_b(ib, :) * surf%charts(k)%normals_rt(ib, 1) + &
                              dft_b(ib, :) * surf%charts(k)%normals_rt(ib, 2)
-        if(tans .and. present(A_loc)) then
+        if(need_dftan) then
           ev(k)%dftan_b(ib, :) = dfr_b(ib, :) * surf%charts(k)%tangents_rt(ib, 1) + &
                                  dft_b(ib, :) * surf%charts(k)%tangents_rt(ib, 2)
         end if
       end do
       deallocate(dfr_b, dft_b)
+    end do
+  end subroutine eval_multi_chart_basis
 
-      if(present(w_in) .and. isig > 0) then
+  subroutine free_eval_buf(ev)
+    ! Release temporary per-chart evaluation buffers.
+    type(eval_buf_t), dimension(:), allocatable, intent(inout) :: ev
+    integer :: k
+    if(allocated(ev)) then
+      do k = 1, size(ev)
+        if(allocated(ev(k)%f_b)) deallocate(ev(k)%f_b)
+        if(allocated(ev(k)%dfn_b)) deallocate(ev(k)%dfn_b)
+        if(allocated(ev(k)%dftan_b)) deallocate(ev(k)%dftan_b)
+        if(allocated(ev(k)%u_w)) deallocate(ev(k)%u_w)
+        if(allocated(ev(k)%dn_w)) deallocate(ev(k)%dn_w)
+      end do
+      deallocate(ev)
+    end if
+  end subroutine free_eval_buf
+
+  subroutine assemble_chart_Bk(k, ev_k, B_k)
+    ! Build boundary trace matrix B_k for chart k across all incident seams.
+    integer, intent(in) :: k
+    type(eval_buf_t), intent(in) :: ev_k
+    real(WP), dimension(:,:), allocatable, intent(out) :: B_k
+    integer :: s, ib, i1, i2, br1, br2
+    real(WP) :: sw
+
+    allocate(B_k(surf%charts(k)%nb_rows, surf%charts(k)%n2))
+    B_k = zero
+    do s = 1, surf%nseams
+      if(surf%seams(s)%chart1 == k) then
+        do ib = 1, surf%seams(s)%npts
+          i1 = surf%seams(s)%idx1(ib)
+          br1 = surf%seams(s)%b_row1(ib)
+          sw = surf%seams(s)%sqrt_w(ib)
+          B_k(br1,   :) = ev_k%f_b(i1, :)   * sw
+          B_k(br1+1, :) = ev_k%dfn_b(i1, :) * sw
+          if(tans) B_k(br1+2, :) = ev_k%dftan_b(i1, :) * sw
+        end do
+      end if
+      if(surf%seams(s)%chart2 == k) then
+        do ib = 1, surf%seams(s)%npts
+          i2 = surf%seams(s)%idx2(ib)
+          br2 = surf%seams(s)%b_row2(ib)
+          sw = surf%seams(s)%sqrt_w(ib)
+          B_k(br2,   :) = ev_k%f_b(i2, :)   * sw
+          B_k(br2+1, :) = ev_k%dfn_b(i2, :) * sw
+          if(tans) B_k(br2+2, :) = ev_k%dftan_b(i2, :) * sw
+        end do
+      end if
+    end do
+  end subroutine assemble_chart_Bk
+
+  subroutine assemble_multi_chart(lam, A_loc, RB_loc, w_in, sw_u, sw_dn)
+    ! Thread-safe multi-chart assembly: builds A_loc and block-diagonal RB_loc, or Green's trace vectors.
+    use linalg, only : qr_r
+    real(WP), intent(in) :: lam
+    real(WP), dimension(:,:), intent(out), optional :: A_loc, RB_loc
+    real(WP), dimension(:,:), intent(in), optional :: w_in
+    real(WP), dimension(:,:), intent(out), optional :: sw_u, sw_dn
+
+    type(eval_buf_t), dimension(:), allocatable :: ev
+    real(WP), dimension(:,:), allocatable :: B_k
+    integer :: k, ib, nbp, cs, ce
+    integer :: s, ar, stride, i1, i2, c_a, c_b, isig, pos, tot_pts
+    real(WP) :: sw
+
+    call eval_multi_chart_basis(lam, (tans .and. present(A_loc)), ev)
+
+    if(present(A_loc)) then
+      A_loc = zero
+      RB_loc = zero
+    end if
+    isig = 0
+    if(present(w_in)) then
+      isig = size(w_in, 2)
+      sw_u = zero
+      sw_dn = zero
+      do k = 1, surf%ncharts
+        nbp = surf%charts(k)%nb_pts
         cs = surf%charts(k)%col_start
         ce = surf%charts(k)%col_end
         allocate(ev(k)%u_w(nbp, isig), ev(k)%dn_w(nbp, isig))
         ev(k)%u_w  = matmul(ev(k)%f_b, w_in(cs:ce, 1:isig))
         ev(k)%dn_w = matmul(ev(k)%dfn_b, w_in(cs:ce, 1:isig))
-      end if
-    end do
+      end do
+    end if
 
     stride = merge(3, 2, tans)
 
@@ -2991,7 +3081,6 @@ subroutine tocomplex(x,y)
         do ib = 1, surf%seams(s)%npts
           ar = surf%seams(s)%a_row_start + stride * (ib - 1)
           i1 = surf%seams(s)%idx1(ib)
-          i2 = surf%seams(s)%idx2(ib)
           sw = surf%seams(s)%sqrt_w(ib)
           A_loc(ar,   cs:ce) = A_loc(ar,   cs:ce) + ev(c_a)%f_b(i1, :)   * sw
           A_loc(ar+1, cs:ce) = A_loc(ar+1, cs:ce) + ev(c_a)%dfn_b(i1, :) * sw
@@ -3010,30 +3099,7 @@ subroutine tocomplex(x,y)
       end do
 
       do k = 1, surf%ncharts
-        allocate(B_k(surf%charts(k)%nb_rows, surf%charts(k)%n2))
-        B_k = zero
-        do s = 1, surf%nseams
-          if(surf%seams(s)%chart1 == k) then
-            do ib = 1, surf%seams(s)%npts
-              i1 = surf%seams(s)%idx1(ib)
-              br1 = surf%seams(s)%b_row1(ib)
-              sw = surf%seams(s)%sqrt_w(ib)
-              B_k(br1,   :) = ev(k)%f_b(i1, :)   * sw
-              B_k(br1+1, :) = ev(k)%dfn_b(i1, :) * sw
-              if(tans) B_k(br1+2, :) = ev(k)%dftan_b(i1, :) * sw
-            end do
-          end if
-          if(surf%seams(s)%chart2 == k) then
-            do ib = 1, surf%seams(s)%npts
-              i2 = surf%seams(s)%idx2(ib)
-              br2 = surf%seams(s)%b_row2(ib)
-              sw = surf%seams(s)%sqrt_w(ib)
-              B_k(br2,   :) = ev(k)%f_b(i2, :)   * sw
-              B_k(br2+1, :) = ev(k)%dfn_b(i2, :) * sw
-              if(tans) B_k(br2+2, :) = ev(k)%dftan_b(i2, :) * sw
-            end do
-          end if
-        end do
+        call assemble_chart_Bk(k, ev(k), B_k)
         cs = surf%charts(k)%col_start
         ce = surf%charts(k)%col_end
         call qr_r(B_k, RB_loc(cs:ce, cs:ce))
@@ -3060,28 +3126,440 @@ subroutine tocomplex(x,y)
       end do
     end if
 
-    do k = 1, surf%ncharts
-      if(allocated(ev(k)%f_b)) deallocate(ev(k)%f_b)
-      if(allocated(ev(k)%dfn_b)) deallocate(ev(k)%dfn_b)
-      if(allocated(ev(k)%dftan_b)) deallocate(ev(k)%dftan_b)
-      if(allocated(ev(k)%u_w)) deallocate(ev(k)%u_w)
-      if(allocated(ev(k)%dn_w)) deallocate(ev(k)%dn_w)
-    end do
-    deallocate(ev)
+    call free_eval_buf(ev)
   end subroutine assemble_multi_chart
 
+  subroutine free_sparse_data(seams_blk, charts_rb)
+    ! Deallocate block-sparse seam blocks and per-chart RB/preconditioner storage.
+    type(seam_block_t), dimension(:), allocatable, intent(inout) :: seams_blk
+    type(chart_rb_t), dimension(:), allocatable, intent(inout) :: charts_rb
+    integer :: i
+
+    if(allocated(seams_blk)) then
+      do i = 1, size(seams_blk)
+        if(allocated(seams_blk(i)%A1)) deallocate(seams_blk(i)%A1)
+        if(allocated(seams_blk(i)%A2)) deallocate(seams_blk(i)%A2)
+      end do
+      deallocate(seams_blk)
+    end if
+    if(allocated(charts_rb)) then
+      do i = 1, size(charts_rb)
+        if(allocated(charts_rb(i)%R)) deallocate(charts_rb(i)%R)
+        if(allocated(charts_rb(i)%P_chol)) deallocate(charts_rb(i)%P_chol)
+      end do
+      deallocate(charts_rb)
+    end if
+  end subroutine free_sparse_data
+
+  subroutine assemble_multi_sparse(lam, seams_blk, charts_rb)
+    ! Assemble block-sparse seam operators, per-chart QR factors R_{B,k}, and Block-Jacobi Cholesky preconditioners.
+    use linalg, only : qr_r, syrk_add, tri_solve_upper, chol_factor_spd
+    real(WP), intent(in) :: lam
+    type(seam_block_t), dimension(:), allocatable, intent(out) :: seams_blk
+    type(chart_rb_t), dimension(:), allocatable, intent(out) :: charts_rb
+
+    type(eval_buf_t), dimension(:), allocatable :: ev
+    real(WP), dimension(:,:), allocatable :: B_k, M_kk, H_try
+    integer :: s, k, ib, ar, stride, m_s, c_a, c_b, i1, i2, n2k, i, info, itry
+    real(WP) :: sw, shift_vals(3)
+
+    shift_vals = [1.0e-3_wp, 1.0e-2_wp, 1.0e-1_wp]
+    call eval_multi_chart_basis(lam, tans, ev)
+
+    stride = merge(3, 2, tans)
+    allocate(seams_blk(surf%nseams), charts_rb(surf%ncharts))
+
+    do s = 1, surf%nseams
+      c_a = surf%seams(s)%chart1
+      c_b = surf%seams(s)%chart2
+      m_s = stride * surf%seams(s)%npts
+      seams_blk(s)%same_chart = (c_a == c_b)
+      allocate(seams_blk(s)%A1(m_s, surf%charts(c_a)%n2))
+      if(seams_blk(s)%same_chart) then
+        do ib = 1, surf%seams(s)%npts
+          ar = 1 + stride * (ib - 1)
+          i1 = surf%seams(s)%idx1(ib)
+          i2 = surf%seams(s)%idx2(ib)
+          sw = surf%seams(s)%sqrt_w(ib)
+          seams_blk(s)%A1(ar,   :) = (ev(c_a)%f_b(i1, :)   - ev(c_a)%f_b(i2, :))   * sw
+          seams_blk(s)%A1(ar+1, :) = (ev(c_a)%dfn_b(i1, :) + ev(c_a)%dfn_b(i2, :)) * sw
+          if(tans) then
+            seams_blk(s)%A1(ar+2, :) = (ev(c_a)%dftan_b(i1, :) + ev(c_a)%dftan_b(i2, :)) * sw
+          end if
+        end do
+      else
+        allocate(seams_blk(s)%A2(m_s, surf%charts(c_b)%n2))
+        do ib = 1, surf%seams(s)%npts
+          ar = 1 + stride * (ib - 1)
+          i1 = surf%seams(s)%idx1(ib)
+          i2 = surf%seams(s)%idx2(ib)
+          sw = surf%seams(s)%sqrt_w(ib)
+          seams_blk(s)%A1(ar,   :) =  ev(c_a)%f_b(i1, :)   * sw
+          seams_blk(s)%A1(ar+1, :) =  ev(c_a)%dfn_b(i1, :) * sw
+          seams_blk(s)%A2(ar,   :) = -ev(c_b)%f_b(i2, :)   * sw
+          seams_blk(s)%A2(ar+1, :) =  ev(c_b)%dfn_b(i2, :) * sw
+          if(tans) then
+            seams_blk(s)%A1(ar+2, :) = ev(c_a)%dftan_b(i1, :) * sw
+            seams_blk(s)%A2(ar+2, :) = ev(c_b)%dftan_b(i2, :) * sw
+          end if
+        end do
+      end if
+    end do
+
+    do k = 1, surf%ncharts
+      n2k = surf%charts(k)%n2
+      allocate(charts_rb(k)%R(n2k, n2k), charts_rb(k)%P_chol(n2k, n2k))
+      call assemble_chart_Bk(k, ev(k), B_k)
+      call qr_r(B_k, charts_rb(k)%R)
+      deallocate(B_k)
+
+      allocate(M_kk(n2k, n2k), H_try(n2k, n2k))
+      M_kk = zero
+      do s = 1, surf%nseams
+        if(surf%seams(s)%chart1 == k) call syrk_add(seams_blk(s)%A1, M_kk)
+        if(.not. seams_blk(s)%same_chart .and. surf%seams(s)%chart2 == k) then
+          call syrk_add(seams_blk(s)%A2, M_kk)
+        end if
+      end do
+
+      ! Compute H_kk = R_{B,k}^{-T} * M_kk * R_{B,k}^{-1} via two left R^{-T} solves + transpose.
+      call tri_solve_upper(charts_rb(k)%R, M_kk, 'T')
+      M_kk = transpose(M_kk)
+      call tri_solve_upper(charts_rb(k)%R, M_kk, 'T')
+      M_kk = half * (M_kk + transpose(M_kk))
+
+      info = -1
+      do itry = 1, 3
+        H_try = M_kk
+        do i = 1, n2k
+          H_try(i, i) = H_try(i, i) + shift_vals(itry)
+        end do
+        call chol_factor_spd(H_try, info)
+        if(info == 0) exit
+      end do
+      if(info /= 0) then
+        H_try = zero
+        do i = 1, n2k
+          H_try(i, i) = one
+        end do
+      end if
+      charts_rb(k)%P_chol = H_try
+      deallocate(M_kk, H_try)
+    end do
+
+    call free_eval_buf(ev)
+  end subroutine assemble_multi_sparse
+
+  subroutine apply_Atilde(seams_blk, charts_rb, X, Y)
+    ! Compute Y = A * blkdiag(R_{B,k}^{-1}) * X using block-sparse seam blocks.
+    use linalg, only : tri_solve_upper, gemm_add
+    type(seam_block_t), dimension(:), intent(in) :: seams_blk
+    type(chart_rb_t), dimension(:), intent(in) :: charts_rb
+    real(WP), dimension(:,:), intent(in) :: X
+    real(WP), dimension(:,:), intent(out) :: Y
+
+    real(WP), dimension(:,:), allocatable :: V
+    integer :: ncol, k, cs_a, ce_a, cs_b, ce_b, s, ar, ar_end, c_a, c_b
+
+    ncol = size(X, 2)
+    allocate(V(surf%n2, ncol))
+    V = X
+    do k = 1, surf%ncharts
+      cs_a = surf%charts(k)%col_start
+      ce_a = surf%charts(k)%col_end
+      call tri_solve_upper(charts_rb(k)%R, V(cs_a:ce_a, 1:ncol), 'N')
+    end do
+
+    do s = 1, surf%nseams
+      c_a = surf%seams(s)%chart1
+      cs_a = surf%charts(c_a)%col_start
+      ce_a = surf%charts(c_a)%col_end
+      ar = surf%seams(s)%a_row_start
+      ar_end = ar + size(seams_blk(s)%A1, 1) - 1
+      call gemm_add('N', 'N', one, seams_blk(s)%A1, V(cs_a:ce_a, 1:ncol), zero, Y(ar:ar_end, 1:ncol))
+      if(.not. seams_blk(s)%same_chart) then
+        c_b = surf%seams(s)%chart2
+        cs_b = surf%charts(c_b)%col_start
+        ce_b = surf%charts(c_b)%col_end
+        call gemm_add('N', 'N', one, seams_blk(s)%A2, V(cs_b:ce_b, 1:ncol), one, Y(ar:ar_end, 1:ncol))
+      end if
+    end do
+    deallocate(V)
+  end subroutine apply_Atilde
+
+  subroutine apply_Atilde_T(seams_blk, charts_rb, Y, Z)
+    ! Compute Z = blkdiag(R_{B,k}^{-T}) * A^T * Y using block-sparse seam blocks.
+    use linalg, only : tri_solve_upper, gemm_add
+    type(seam_block_t), dimension(:), intent(in) :: seams_blk
+    type(chart_rb_t), dimension(:), intent(in) :: charts_rb
+    real(WP), dimension(:,:), intent(in) :: Y
+    real(WP), dimension(:,:), intent(out) :: Z
+
+    integer :: ncol, k, cs_a, ce_a, cs_b, ce_b, s, ar, ar_end, c_a, c_b
+
+    ncol = size(Y, 2)
+    Z = zero
+    do s = 1, surf%nseams
+      c_a = surf%seams(s)%chart1
+      cs_a = surf%charts(c_a)%col_start
+      ce_a = surf%charts(c_a)%col_end
+      ar = surf%seams(s)%a_row_start
+      ar_end = ar + size(seams_blk(s)%A1, 1) - 1
+      call gemm_add('T', 'N', one, seams_blk(s)%A1, Y(ar:ar_end, 1:ncol), one, Z(cs_a:ce_a, 1:ncol))
+      if(.not. seams_blk(s)%same_chart) then
+        c_b = surf%seams(s)%chart2
+        cs_b = surf%charts(c_b)%col_start
+        ce_b = surf%charts(c_b)%col_end
+        call gemm_add('T', 'N', one, seams_blk(s)%A2, Y(ar:ar_end, 1:ncol), one, Z(cs_b:ce_b, 1:ncol))
+      end if
+    end do
+
+    do k = 1, surf%ncharts
+      cs_a = surf%charts(k)%col_start
+      ce_a = surf%charts(k)%col_end
+      call tri_solve_upper(charts_rb(k)%R, Z(cs_a:ce_a, 1:ncol), 'T')
+    end do
+  end subroutine apply_Atilde_T
+
+  subroutine mgs_orthonormalize_block(V, n_cols, X_orth, n_x, n_kept, AV, AX_orth)
+    ! Orthonormalize V(:, 1:n_cols) against X_orth(:, 1:n_x) and itself, propagating exact combinations to AV.
+    use linalg, only : gemm_add
+    real(WP), dimension(:,:), intent(inout) :: V
+    integer, intent(in) :: n_cols, n_x
+    real(WP), dimension(:,:), intent(in) :: X_orth
+    integer, intent(out) :: n_kept
+    real(WP), dimension(:,:), intent(inout), optional :: AV
+    real(WP), dimension(:,:), intent(in), optional :: AX_orth
+
+    real(WP), dimension(:), allocatable :: norm0
+    real(WP), dimension(:,:), allocatable :: coeffs
+    integer :: j, q, pass
+    real(WP) :: alpha, nrm
+
+    n_kept = 0
+    if(n_cols <= 0) return
+
+    allocate(norm0(n_cols))
+    do j = 1, n_cols
+      norm0(j) = sqrt(dot_product(V(:, j), V(:, j)))
+    end do
+
+    if(n_x > 0) then
+      allocate(coeffs(n_x, n_cols))
+      do pass = 1, 2
+        call gemm_add('T', 'N', one, X_orth(:, 1:n_x), V(:, 1:n_cols), zero, coeffs)
+        call gemm_add('N', 'N', -one, X_orth(:, 1:n_x), coeffs, one, V(:, 1:n_cols))
+        if(present(AV) .and. present(AX_orth)) then
+          call gemm_add('N', 'N', -one, AX_orth(:, 1:n_x), coeffs, one, AV(:, 1:n_cols))
+        end if
+      end do
+      deallocate(coeffs)
+    end if
+
+    do j = 1, n_cols
+      if(norm0(j) <= zero) cycle
+      do pass = 1, 2
+        do q = 1, n_kept
+          alpha = dot_product(V(:, q), V(:, j))
+          V(:, j) = V(:, j) - alpha * V(:, q)
+          if(present(AV)) AV(:, j) = AV(:, j) - alpha * AV(:, q)
+        end do
+      end do
+      nrm = sqrt(dot_product(V(:, j), V(:, j)))
+      if(nrm > 1.0e-12_wp * norm0(j) .and. nrm > 1.0e-13_wp) then
+        n_kept = n_kept + 1
+        V(:, n_kept) = V(:, j) / nrm
+        if(present(AV)) AV(:, n_kept) = AV(:, j) / nrm
+      end if
+    end do
+    deallocate(norm0)
+  end subroutine mgs_orthonormalize_block
+
+  subroutine solve_multi_modes_sparse(seams_blk, charts_rb, nsig_in, s_out, converged, w_out, x_out)
+    ! Block-Jacobi preconditioned LOBPCG with SVD Rayleigh-Ritz on Atilde = A * blkdiag(R_{B,k}^{-1}).
+    use linalg, only : qr0, qr_r, rsvddcmp, chol_solve_spd, tri_solve_upper, gemm_add
+    type(seam_block_t), dimension(:), intent(in) :: seams_blk
+    type(chart_rb_t), dimension(:), intent(in) :: charts_rb
+    integer, intent(in) :: nsig_in
+    real(WP), dimension(:), intent(out) :: s_out
+    logical, intent(out) :: converged
+    real(WP), dimension(:,:), intent(out), optional :: w_out, x_out
+
+    integer, parameter :: MAX_LOBPCG_ITER = 250
+    integer :: n1l, n2l, b, m_sub, nw, np, np_next, n_act, locked, iter, stable_cnt, i, j, k, cs, ce
+    real(WP) :: tol_j
+    real(WP), dimension(:), allocatable :: sig_cur, sig_prev, sig_sq, res_norm, s_sub
+    real(WP), dimension(:,:), allocatable :: X, AX, G, R, W, AW, P, AP, P_new, AP_new
+    real(WP), dimension(:,:), allocatable :: Z, AZ, R_sub, V_sub, R_init, Q_init, empty_x
+
+    n1l = surf%n1
+    n2l = surf%n2
+    b = min(n2l, max(nsig_in + 4, nsig_in + nsig_in / 2 + 2))
+    if(3 * b > n1l .or. 2 * b > n2l) then
+      converged = .false.
+      return
+    end if
+
+    allocate(X(n2l, b), AX(n1l, b), G(n2l, b), R(n2l, b))
+    allocate(W(n2l, b), AW(n1l, b), P(n2l, b), AP(n1l, b), P_new(n2l, b), AP_new(n1l, b))
+    allocate(Z(n2l, 3 * b), AZ(n1l, 3 * b), R_sub(3 * b, 3 * b), V_sub(3 * b, 3 * b))
+    allocate(s_sub(3 * b), sig_cur(b), sig_prev(nsig_in), sig_sq(b), res_norm(b))
+    allocate(Q_init(n2l, b), R_init(b, b), empty_x(n2l, 1))
+
+    ! Deterministic OpenMP-safe initial basis X
+    do j = 1, b
+      do i = 1, n2l
+        X(i, j) = sin(real((j - 1) * n2l + i, wp) * 1.234567890123_wp) + &
+                  half * cos(real(i * 37 + j * 17, wp))
+      end do
+    end do
+    call qr0(X, Q_init, R_init)
+    X = Q_init
+    deallocate(Q_init, R_init)
+
+    call apply_Atilde(seams_blk, charts_rb, X, AX)
+    call qr_r(AX, R_sub(1:b, 1:b))
+    call rsvddcmp(R_sub(1:b, 1:b), sig_cur(1:b), V_sub(1:b, 1:b))
+    call gemm_add('N', 'N', one, X,  V_sub(1:b, 1:b), zero, Z(:, 1:b))
+    X = Z(:, 1:b)
+    call gemm_add('N', 'N', one, AX, V_sub(1:b, 1:b), zero, AZ(:, 1:b))
+    AX = AZ(:, 1:b)
+    sig_sq = sig_cur**2
+
+    np = 0
+    stable_cnt = 0
+    sig_prev = sig_cur(1:nsig_in)
+    converged = .false.
+    do iter = 1, MAX_LOBPCG_ITER
+      call apply_Atilde_T(seams_blk, charts_rb, AX, G)
+      do j = 1, b
+        R(:, j) = G(:, j) - sig_sq(j) * X(:, j)
+        res_norm(j) = sqrt(dot_product(R(:, j), R(:, j)))
+      end do
+
+      locked = 0
+      do j = 1, nsig_in
+        tol_j = 1.0e-9_wp * max(one, sig_cur(j))
+        if(res_norm(j) <= tol_j) then
+          locked = locked + 1
+        else
+          exit
+        end if
+      end do
+      if(locked == nsig_in) then
+        converged = .true.
+        exit
+      end if
+
+      if(iter >= 20 .and. maxval(abs(sig_cur(1:nsig_in) - sig_prev)) <= 1.0e-12_wp .and. &
+         maxval(res_norm(1:nsig_in)) <= 1.0e-6_wp * max(one, maxval(sig_cur(1:nsig_in)))) then
+        stable_cnt = stable_cnt + 1
+        if(stable_cnt >= 3) then
+          converged = .true.
+          exit
+        end if
+      else
+        stable_cnt = 0
+      end if
+      sig_prev = sig_cur(1:nsig_in)
+
+      n_act = b - locked
+      W(:, 1:n_act) = R(:, locked+1:b)
+      do k = 1, surf%ncharts
+        cs = surf%charts(k)%col_start
+        ce = surf%charts(k)%col_end
+        call chol_solve_spd(charts_rb(k)%P_chol, W(cs:ce, 1:n_act))
+      end do
+
+      call mgs_orthonormalize_block(W, n_act, X, b, nw)
+      if(nw == 0) then
+        converged = (maxval(res_norm(1:nsig_in)) <= 1.0e-7_wp * max(one, maxval(sig_cur(1:nsig_in))))
+        exit
+      end if
+      call apply_Atilde(seams_blk, charts_rb, W(:, 1:nw), AW(:, 1:nw))
+
+      Z(:, 1:b) = X
+      Z(:, b+1:b+nw) = W(:, 1:nw)
+      AZ(:, 1:b) = AX
+      AZ(:, b+1:b+nw) = AW(:, 1:nw)
+      m_sub = b + nw
+
+      if(np > 0) then
+        call mgs_orthonormalize_block(P, np, Z(:, 1:m_sub), m_sub, np_next, AV=AP, AX_orth=AZ(:, 1:m_sub))
+        if(np_next > 0) then
+          Z(:, m_sub+1:m_sub+np_next) = P(:, 1:np_next)
+          AZ(:, m_sub+1:m_sub+np_next) = AP(:, 1:np_next)
+          m_sub = m_sub + np_next
+        end if
+      end if
+
+      call qr_r(AZ(:, 1:m_sub), R_sub(1:m_sub, 1:m_sub))
+      call rsvddcmp(R_sub(1:m_sub, 1:m_sub), s_sub(1:m_sub), V_sub(1:m_sub, 1:m_sub))
+
+      call gemm_add('N', 'N', one, Z(:, 1:m_sub),  V_sub(1:m_sub, 1:b), zero, X)
+      call gemm_add('N', 'N', one, AZ(:, 1:m_sub), V_sub(1:m_sub, 1:b), zero, AX)
+      sig_cur = s_sub(1:b)
+      sig_sq = sig_cur**2
+
+      if(m_sub > b) then
+        call gemm_add('N', 'N', one, Z(:, b+1:m_sub),  V_sub(b+1:m_sub, locked+1:b), zero, P_new(:, 1:n_act))
+        call gemm_add('N', 'N', one, AZ(:, b+1:m_sub), V_sub(b+1:m_sub, locked+1:b), zero, AP_new(:, 1:n_act))
+        call mgs_orthonormalize_block(P_new, n_act, empty_x, 0, np, AV=AP_new)
+        if(np > 0) then
+          P(:, 1:np) = P_new(:, 1:np)
+          AP(:, 1:np) = AP_new(:, 1:np)
+        end if
+      else
+        np = 0
+      end if
+    end do
+
+    if(converged) then
+      s_out(1:nsig_in) = sig_cur(1:nsig_in) / sqrt(one + sig_cur(1:nsig_in)**2)
+      if(present(x_out)) x_out(:, 1:nsig_in) = X(:, 1:nsig_in)
+      if(present(w_out)) then
+        w_out(:, 1:nsig_in) = X(:, 1:nsig_in)
+        do k = 1, surf%ncharts
+          cs = surf%charts(k)%col_start
+          ce = surf%charts(k)%col_end
+          call tri_solve_upper(charts_rb(k)%R, w_out(cs:ce, 1:nsig_in), 'N')
+        end do
+      end if
+    end if
+
+    deallocate(X, AX, G, R, W, AW, P, AP, P_new, AP_new, Z, AZ, R_sub, V_sub, s_sub, &
+               sig_cur, sig_prev, sig_sq, res_norm, empty_x)
+  end subroutine solve_multi_modes_sparse
+
   subroutine getrelsingval_multi(lam, sig)
-    ! Compute smallest singular values for multi-chart surface using block-diagonal RB pre-compression.
+    ! Compute smallest singular values for multi-chart surface using sparse LOBPCG or dense RB SVD.
     use linalg, only : subspace_svd_rb
     real(WP), intent(in) :: lam
     real(WP), dimension(:), intent(out) :: sig
     real(WP), dimension(:,:), allocatable :: A_loc, RB_loc
     real(WP), dimension(:), allocatable :: sigs
+    type(seam_block_t), dimension(:), allocatable :: seams_blk
+    type(chart_rb_t), dimension(:), allocatable :: charts_rb
     integer :: ns
+    logical :: converged
 
     ns = min(size(sig), surf%n1, surf%n2)
     sig = -one
-    allocate(A_loc(surf%n1, surf%n2), RB_loc(surf%n2, surf%n2), sigs(ns))
+    allocate(sigs(ns))
+
+    if(use_sparse_svd()) then
+      call assemble_multi_sparse(lam, seams_blk, charts_rb)
+      call solve_multi_modes_sparse(seams_blk, charts_rb, ns, sigs, converged)
+      call free_sparse_data(seams_blk, charts_rb)
+      if(converged) then
+        sig(1:ns) = sigs(1:ns)
+        deallocate(sigs)
+        return
+      end if
+      write(error_unit, '(A,G14.6)') 'Warning in surface::getrelsingval_multi: Sparse LOBPCG fell back to dense SVD at lam = ', lam
+    end if
+
+    allocate(A_loc(surf%n1, surf%n2), RB_loc(surf%n2, surf%n2))
     call assemble_multi_chart(lam, A_loc=A_loc, RB_loc=RB_loc)
     call subspace_svd_rb(A_loc, RB_loc, sigs, ns)
     sig(1:ns) = sigs(1:ns)
@@ -3098,7 +3576,19 @@ subroutine tocomplex(x,y)
     real(WP), dimension(:,:), intent(out), optional :: A_out
 
     real(WP), dimension(:,:), allocatable :: A_loc, RB_loc, v_loc, R_loc
+    type(seam_block_t), dimension(:), allocatable :: seams_blk
+    type(chart_rb_t), dimension(:), allocatable :: charts_rb
     integer :: j
+    logical :: converged
+
+    if(use_sparse_svd() .and. .not. present(A_out)) then
+      call assemble_multi_sparse(lam, seams_blk, charts_rb)
+      call solve_multi_modes_sparse(seams_blk, charts_rb, nsig_in, s_out(1:nsig_in), converged, &
+        w_out=w_out(1:surf%n2, 1:nsig_in))
+      call free_sparse_data(seams_blk, charts_rb)
+      if(converged) return
+      write(error_unit, '(A,G14.6)') 'Warning in surface::solve_multi_modes: Sparse LOBPCG fell back to dense SVD at lam = ', lam
+    end if
 
     allocate(A_loc(surf%n1, surf%n2), RB_loc(surf%n2, surf%n2), &
              v_loc(surf%n2, nsig_in), R_loc(surf%n2, surf%n2))
@@ -3244,19 +3734,43 @@ subroutine tocomplex(x,y)
     integer, intent(in) :: nsig_in
     real(WP), dimension(:), intent(out) :: err_out
 
-    real(WP), dimension(:,:), allocatable :: A_loc, w
+    real(WP), dimension(:,:), allocatable :: A_loc, w, v_tilde, Aw_sp
     real(WP), dimension(:), allocatable :: s
+    type(seam_block_t), dimension(:), allocatable :: seams_blk
+    type(chart_rb_t), dimension(:), allocatable :: charts_rb
     integer :: ns, j
+    real(WP) :: c_err
+    logical :: converged
 
     ns = min(surf%n1, surf%n2)
     if(nsig_in < 1 .or. nsig_in > ns .or. size(err_out) < nsig_in) then
       call fatal_error('Error in compute_error_multi: nsig out of valid range.')
     end if
+    c_err = 5.0_wp * (33.0_wp / (surf%LL**2) + 6.0_wp / surf%LL + one)
+
+    if(use_sparse_svd()) then
+      allocate(w(surf%n2, nsig_in), v_tilde(surf%n2, nsig_in), s(nsig_in), Aw_sp(surf%n1, nsig_in))
+      call assemble_multi_sparse(lam, seams_blk, charts_rb)
+      call solve_multi_modes_sparse(seams_blk, charts_rb, nsig_in, s, converged, &
+        w_out=w, x_out=v_tilde)
+      if(converged) then
+        call apply_Atilde(seams_blk, charts_rb, v_tilde, Aw_sp)
+        call free_sparse_data(seams_blk, charts_rb)
+        do j = 1, nsig_in
+          err_out(j) = c_err * norm(Aw_sp(:, j)) / norm(w(:, j))
+        end do
+        deallocate(w, v_tilde, s, Aw_sp)
+        return
+      end if
+      call free_sparse_data(seams_blk, charts_rb)
+      deallocate(w, v_tilde, s, Aw_sp)
+      write(error_unit, '(A,G14.6)') 'Warning in surface::compute_error_multi: Sparse LOBPCG fell back to dense SVD at lam = ', lam
+    end if
+
     allocate(A_loc(surf%n1, surf%n2), w(surf%n2, nsig_in), s(nsig_in))
     call solve_multi_modes(lam, nsig_in, s, w, A_out=A_loc)
     do j = 1, nsig_in
-      err_out(j) = 5.0_wp * (33.0_wp / (surf%LL**2) + 6.0_wp / surf%LL + one) * &
-                   norm(matmul(A_loc, w(:, j))) / norm(w(:, j))
+      err_out(j) = c_err * norm(matmul(A_loc, w(:, j))) / norm(w(:, j))
     end do
     deallocate(A_loc, w, s)
   end subroutine compute_error_multi

@@ -16,6 +16,7 @@ program test_unit
   call test_linalg_complex_lapack()
   call test_surface_bolza_ground_state()
   call test_surface_multichart_bolza_and_dumbbell()
+  call test_surface_sparse_vs_dense_svd()
 
   call test_summary()
 
@@ -736,5 +737,50 @@ contains
 
     call end_test()
   end subroutine test_surface_multichart_bolza_and_dumbbell
+
+  subroutine test_surface_sparse_vs_dense_svd()
+    use surface, only : init_general, getrelsingval, compute_error
+    real(WP), parameter :: ell_bolza(3) = [ &
+      4.8969048953561515800106198272717_wp, &
+      3.0571418389619963225449123695873_wp, &
+      3.0571418389619963225449123695873_wp ]
+    real(WP), parameter :: tw_bolza(3) = [0.5_wp, zero, zero]
+    integer, parameter :: p_theta(3, 2) = reshape([1, 3, 2, 1, 2, 3], [3, 2])
+    real(WP), parameter :: ell_klein(6) = [ &
+      3.93594624883033_wp, 3.93594624883033_wp, 3.93594624883033_wp, &
+      3.93594624883033_wp, 3.93594624883033_wp, 3.93594624883033_wp ]
+    real(WP), parameter :: tw_klein(6)  = [0.375_wp, 0.375_wp, 0.375_wp, 0.375_wp, 0.375_wp, 0.375_wp]
+    integer, parameter :: p_k4(3, 4) = reshape([1, 2, 3, 1, 5, 4, 2, 4, 6, 3, 6, 5], [3, 4])
+    real(WP) :: sd(6), ss(6), ed(6), es(6), sdk(10), ssk(10)
+
+    call begin_test('surface: block-sparse preconditioned LOBPCG matches dense SVD')
+
+    ! Bolza Option A (lam off-eigenvalue and on lam_1)
+    call init_general(2, ell_bolza, tw_bolza, p_theta, 28, 32, 10, -0.8_wp, 1.0e-12_wp, 1.0e-12_wp, .true., 1, 1)
+    call getrelsingval(4.1_wp, sd)
+    call init_general(2, ell_bolza, tw_bolza, p_theta, 28, 32, 10, -0.8_wp, 1.0e-12_wp, 1.0e-12_wp, .true., 1, 2)
+    call getrelsingval(4.1_wp, ss)
+    call assert_near_real(maxval(abs(ss - sd)), zero, 1.0e-9_wp, 'Option A sparse vs dense mismatch at lam=4.1')
+
+    ! Bolza Option B (eigenvalue lam_1 = 3.83888725884306, mult 3, plus compute_error)
+    call init_general(2, ell_bolza, tw_bolza, p_theta, 28, 32, 10, -0.8_wp, 1.0e-12_wp, 1.0e-12_wp, .true., 2, 1)
+    call getrelsingval(3.83888725884306_wp, sd)
+    call compute_error(3.83888725884306_wp, 6, ed)
+    call init_general(2, ell_bolza, tw_bolza, p_theta, 28, 32, 10, -0.8_wp, 1.0e-12_wp, 1.0e-12_wp, .true., 2, 2)
+    call getrelsingval(3.83888725884306_wp, ss)
+    call compute_error(3.83888725884306_wp, 6, es)
+    call assert_near_real(maxval(abs(ss - sd)), zero, 1.0e-9_wp, 'Option B sparse vs dense mismatch at Bolza lam_1')
+    call assert_true(all(es(1:3) < 1.0e-5_wp) .and. es(4) > one, 'Sparse compute_error multiplicity gap failed')
+    call assert_near_real(abs(es(4) - ed(4)) / max(one, ed(4)), zero, 1.0e-5_wp, 'Sparse vs dense error estimate mismatch')
+
+    ! Klein quartic Option B (multiplicity 8 at lam_1 = 2.677932966863)
+    call init_general(3, ell_klein, tw_klein, p_k4, 22, 20, 10, -0.8_wp, 1.0e-12_wp, 1.0e-12_wp, .true., 2, 1)
+    call getrelsingval(2.677932966863_wp, sdk)
+    call init_general(3, ell_klein, tw_klein, p_k4, 22, 20, 10, -0.8_wp, 1.0e-12_wp, 1.0e-12_wp, .true., 2, 2)
+    call getrelsingval(2.677932966863_wp, ssk)
+    call assert_near_real(maxval(abs(ssk - sdk)), zero, 1.0e-8_wp, 'Klein quartic sparse vs dense mismatch')
+
+    call end_test()
+  end subroutine test_surface_sparse_vs_dense_svd
 
 end program test_unit
