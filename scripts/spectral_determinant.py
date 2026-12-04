@@ -14,6 +14,26 @@ from typing import List, Optional, Tuple
 
 EULER_GAMMA = 0.5772156649015328606
 
+# Exact 16-point Gauss-Legendre nodes and weights on [-1, 1]
+_GL16 = (
+    (-9.89400934991649939e-01, 2.71524594117540582e-02),
+    (-9.44575023073232600e-01, 6.22535239386477757e-02),
+    (-8.65631202387831755e-01, 9.51585116824928967e-02),
+    (-7.55404408355002999e-01, 1.24628971255533946e-01),
+    (-6.17876244402643771e-01, 1.49595988816576819e-01),
+    (-4.58016777657227370e-01, 1.69156519395002564e-01),
+    (-2.81603550779258915e-01, 1.82603415044923612e-01),
+    (-9.50125098376374405e-02, 1.89450610455068474e-01),
+    (+9.50125098376374405e-02, 1.89450610455068474e-01),
+    (+2.81603550779258915e-01, 1.82603415044923612e-01),
+    (+4.58016777657227370e-01, 1.69156519395002564e-01),
+    (+6.17876244402643771e-01, 1.49595988816576819e-01),
+    (+7.55404408355002999e-01, 1.24628971255533946e-01),
+    (+8.65631202387831755e-01, 9.51585116824928967e-02),
+    (+9.44575023073232600e-01, 6.22535239386477757e-02),
+    (+9.89400934991649939e-01, 2.71524594117540582e-02),
+)
+
 
 def e1(x: float) -> float:
     """Compute the exponential integral E_1(x) = int_x^inf (e^-u / u) du for x > 0."""
@@ -40,7 +60,7 @@ def e1(x: float) -> float:
     return math.exp(-x) / (x + 1.0 - cf)
 
 
-def int_r_id(t0: float, genus: int, n_quad: int = 800) -> float:
+def int_r_id(t0: float, genus: int, n_panels: int = 20) -> float:
     """Compute int_0^{t0} (R_id(t) / t) dt for a closed genus-g hyperbolic surface.
 
     The Selberg identity heat-trace contribution splits as:
@@ -59,21 +79,24 @@ def int_r_id(t0: float, genus: int, n_quad: int = 800) -> float:
     )
 
     # Integral 4 * int_0^inf [r / (e^{2*pi*r} + 1)] * (gamma + ln(t0*(r^2+1/4)) + E1(t0*(r^2+1/4))) dr
-    # With u = 2*pi*r, 4 * r dr = u du / pi^2. The integrand vanishes at u = 0
-    # and decays as O(u e^{-u} ln u), negligible beyond u = 40.
+    # With u = 2*pi*r, 4 * r dr = u du / pi^2. The integrand is analytic on [0, 40]
+    # (alpha = r^2 + 1/4 >= 1/4 > 0) and decays as O(u e^{-u} ln u), negligible beyond u = 40.
+    # Composite 16-point Gauss-Legendre quadrature across n_panels subintervals reaches ~1e-16 accuracy.
     u_max = 40.0
-    h = u_max / n_quad
+    panel_w = u_max / n_panels
+    half_w = 0.5 * panel_w
     inv_two_pi = 1.0 / (2.0 * math.pi)
     total = 0.0
-    for i in range(1, n_quad + 1):
-        u = i * h
-        weight = 0.5 if i == n_quad else 1.0
-        r = u * inv_two_pi
-        alpha = r * r + 0.25
-        ta = t0 * alpha
-        val = EULER_GAMMA + math.log(ta) + e1(ta)
-        total += weight * u * val / (math.exp(u) + 1.0)
-    p2 = total * h / (math.pi * math.pi)
+    for p in range(n_panels):
+        mid = (p + 0.5) * panel_w
+        for xi, wi in _GL16:
+            u = mid + half_w * xi
+            r = u * inv_two_pi
+            alpha = r * r + 0.25
+            ta = t0 * alpha
+            val = EULER_GAMMA + math.log(ta) + e1(ta)
+            total += wi * half_w * u * val / (math.exp(u) + 1.0)
+    p2 = total / (math.pi * math.pi)
 
     return (genus - 1) * (p1 + p2)
 
