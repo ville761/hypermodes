@@ -53,8 +53,8 @@ module linalg
   ! Reusable LAPACK scratch buffers (grown on demand across calls)
   real(WP), dimension(:), allocatable, private :: ws_work, ws_tau, ws_sig
   integer(LAPACK_INT), dimension(:), allocatable, private :: ws_iwork
-  real(WP), dimension(:,:), allocatable, private :: ws_a, ws_b, ws_rst, ws_u2, ws_vt
-!$omp threadprivate(ws_work, ws_tau, ws_sig, ws_iwork, ws_a, ws_b, ws_rst, ws_u2, ws_vt)
+  real(WP), dimension(:,:), allocatable, private :: ws_a, ws_b, ws_rst, ws_u2, ws_vt, ws_svd_bak
+!$omp threadprivate(ws_work, ws_tau, ws_sig, ws_iwork, ws_a, ws_b, ws_rst, ws_u2, ws_vt, ws_svd_bak)
 
   contains
 
@@ -96,6 +96,55 @@ module linalg
       allocate(mat(lda, n))
     end if
   end subroutine ensure_rmat
+
+  subroutine dgesdd_or_dgesvd(jobz, m, n, mat, ldmat, sig, u, ldu, vt, ldvt, caller)
+    ! Run divide-and-conquer DGESDD, falling back to QR-based DGESVD on LAPACK failure.
+    ! Note: only singular values (sig) and optional right singular vectors (vt) are required;
+    ! left singular vectors u are not guaranteed when the DGESVD fallback runs (jobu = 'N').
+    character(len=1), intent(in) :: jobz
+    integer(LAPACK_INT), intent(in) :: m, n, ldmat, ldu, ldvt
+    real(WP), dimension(ldmat, *), intent(inout) :: mat
+    real(WP), dimension(*), intent(out) :: sig
+    real(WP), dimension(ldu, *), intent(out) :: u
+    real(WP), dimension(ldvt, *), intent(out) :: vt
+    character(len=*), intent(in) :: caller
+
+    integer(LAPACK_INT) :: nb, info, lwork, lw, ld_bak
+    real(WP) :: wq(1)
+    character(len=1) :: jobvt
+    external :: DGESDD, DGESVD
+
+    nb = min(m, n)
+    call ensure_rmat(ws_svd_bak, m, n)
+    call ensure_ivec(ws_iwork, 8_LAPACK_INT * nb)
+    ld_bak = int(size(ws_svd_bak, 1), LAPACK_INT)
+    ws_svd_bak(1:m, 1:n) = mat(1:m, 1:n)
+
+    lwork = -1_LAPACK_INT
+    info = 0_LAPACK_INT
+    call DGESDD(jobz, m, n, mat, ldmat, sig, u, ldu, vt, ldvt, wq, lwork, ws_iwork, info)
+    if(info == 0_LAPACK_INT) then
+      lw = max(1_LAPACK_INT, nint(wq(1), LAPACK_INT))
+      call ensure_rvec(ws_work, lw)
+      call DGESDD(jobz, m, n, mat, ldmat, sig, u, ldu, vt, ldvt, ws_work, lw, ws_iwork, info)
+    end if
+
+    if(info /= 0_LAPACK_INT) then
+      mat(1:m, 1:n) = ws_svd_bak(1:m, 1:n)
+      jobvt = merge('S', 'N', jobz == 'S')
+      lwork = -1_LAPACK_INT
+      call DGESVD('N', jobvt, m, n, mat, ldmat, sig, u, ldu, vt, ldvt, wq, lwork, info)
+      if(info /= 0_LAPACK_INT) then
+        call fatal_error('Error in ' // trim(caller) // ' (DGESVD query): LAPACK error.')
+      end if
+      lw = max(1_LAPACK_INT, nint(wq(1), LAPACK_INT))
+      call ensure_rvec(ws_work, lw)
+      call DGESVD('N', jobvt, m, n, mat, ldmat, sig, u, ldu, vt, ldvt, ws_work, lw, info)
+      if(info /= 0_LAPACK_INT) then
+        call fatal_error('Error in ' // trim(caller) // ' (DGESVD): LAPACK error.')
+      end if
+    end if
+  end subroutine dgesdd_or_dgesvd
 
   subroutine normalize(v)
     ! normalize a vector
@@ -300,7 +349,7 @@ module linalg
     real(WP) :: wq(1)
     integer :: i, j, nb_int
     character(len=1) :: jobz
-    external :: DGEQRF, DORGQR, DGESDD
+    external :: DGEQRF, DORGQR
 
     m1 = size(A, 1)
     m2 = size(B, 1)
@@ -367,10 +416,6 @@ module linalg
       lq = max(lq, nint(wq(1), LAPACK_INT))
       call DORGQR(m3, n, n, ws_rst, lda_st, ws_tau, wq, lwork, info)
       if(info /= 0) call fatal_error('Error in subspace_svd (DORGQR Rst query): LAPACK error.')
-      lq = max(lq, nint(wq(1), LAPACK_INT))
-      call DGESDD(jobz, n, n, ws_rst, lda_st, ws_sig, ws_u2, ldu, ws_vt, ldvt, &
-                  wq, lwork, ws_iwork, info)
-      if(info /= 0) call fatal_error('Error in subspace_svd (DGESDD query): LAPACK error.')
       lq = max(1_LAPACK_INT, lq, nint(wq(1), LAPACK_INT))
       call ensure_rvec(ws_work, lq)
 
@@ -409,11 +454,7 @@ module linalg
         call fatal_error('Error in subspace_svd (DORGQR Rst): LAPACK error.')
       end if
 
-      call DGESDD(jobz, n, n, ws_rst, lda_st, ws_sig, ws_u2, ldu, ws_vt, ldvt, &
-                  ws_work, lq, ws_iwork, info)
-      if(info /= 0) then
-        call fatal_error('Error in subspace_svd (DGESDD): LAPACK error.')
-      end if
+      call dgesdd_or_dgesvd(jobz, n, n, ws_rst, lda_st, ws_sig, ws_u2, ldu, ws_vt, ldvt, 'subspace_svd')
     else
       mtot = m1 + m2
       call ensure_rmat(ws_rst, mtot, n)
@@ -425,10 +466,6 @@ module linalg
       lq = nint(wq(1), LAPACK_INT)
       call DORGQR(mtot, n, n, ws_rst, lda_st, ws_tau, wq, lwork, info)
       if(info /= 0) call fatal_error('Error in subspace_svd (fallback DORGQR query): LAPACK error.')
-      lq = max(lq, nint(wq(1), LAPACK_INT))
-      call DGESDD(jobz, m1, n, ws_rst, lda_st, ws_sig, ws_u2, ldu, ws_vt, ldvt, &
-                  wq, lwork, ws_iwork, info)
-      if(info /= 0) call fatal_error('Error in subspace_svd (fallback DGESDD query): LAPACK error.')
       lq = max(1_LAPACK_INT, lq, nint(wq(1), LAPACK_INT))
       call ensure_rvec(ws_work, lq)
 
@@ -451,11 +488,7 @@ module linalg
         call fatal_error('Error in subspace_svd (fallback DORGQR): LAPACK error.')
       end if
 
-      call DGESDD(jobz, m1, n, ws_rst, lda_st, ws_sig, ws_u2, ldu, ws_vt, ldvt, &
-                  ws_work, lq, ws_iwork, info)
-      if(info /= 0) then
-        call fatal_error('Error in subspace_svd (fallback DGESDD): LAPACK error.')
-      end if
+      call dgesdd_or_dgesvd(jobz, m1, n, ws_rst, lda_st, ws_sig, ws_u2, ldu, ws_vt, ldvt, 'subspace_svd fallback')
     end if
 
     do i = 1, ns
@@ -483,7 +516,7 @@ module linalg
     real(WP) :: wq(1)
     integer :: i, j, nb_int
     character(len=1) :: jobz
-    external :: DGEQRF, DORGQR, DGESDD
+    external :: DGEQRF, DORGQR
 
     m1 = size(A, 1)
     n  = size(A, 2)
@@ -541,10 +574,6 @@ module linalg
       lq = max(lq, nint(wq(1), LAPACK_INT))
       call DORGQR(m3, n, n, ws_rst, lda_st, ws_tau, wq, lwork, info)
       if(info /= 0) call fatal_error('Error in subspace_svd_rb (DORGQR Rst query): LAPACK error.')
-      lq = max(lq, nint(wq(1), LAPACK_INT))
-      call DGESDD(jobz, n, n, ws_rst, lda_st, ws_sig, ws_u2, ldu, ws_vt, ldvt, &
-                  wq, lwork, ws_iwork, info)
-      if(info /= 0) call fatal_error('Error in subspace_svd_rb (DGESDD query): LAPACK error.')
       lq = max(1_LAPACK_INT, lq, nint(wq(1), LAPACK_INT))
       call ensure_rvec(ws_work, lq)
 
@@ -577,11 +606,7 @@ module linalg
         call fatal_error('Error in subspace_svd_rb (DORGQR Rst): LAPACK error.')
       end if
 
-      call DGESDD(jobz, n, n, ws_rst, lda_st, ws_sig, ws_u2, ldu, ws_vt, ldvt, &
-                  ws_work, lq, ws_iwork, info)
-      if(info /= 0) then
-        call fatal_error('Error in subspace_svd_rb (DGESDD): LAPACK error.')
-      end if
+      call dgesdd_or_dgesvd(jobz, n, n, ws_rst, lda_st, ws_sig, ws_u2, ldu, ws_vt, ldvt, 'subspace_svd_rb')
     else
       mtot = m1 + n
       call ensure_rmat(ws_rst, mtot, n)
@@ -593,10 +618,6 @@ module linalg
       lq = nint(wq(1), LAPACK_INT)
       call DORGQR(mtot, n, n, ws_rst, lda_st, ws_tau, wq, lwork, info)
       if(info /= 0) call fatal_error('Error in subspace_svd_rb (fallback DORGQR query): LAPACK error.')
-      lq = max(lq, nint(wq(1), LAPACK_INT))
-      call DGESDD(jobz, m1, n, ws_rst, lda_st, ws_sig, ws_u2, ldu, ws_vt, ldvt, &
-                  wq, lwork, ws_iwork, info)
-      if(info /= 0) call fatal_error('Error in subspace_svd_rb (fallback DGESDD query): LAPACK error.')
       lq = max(1_LAPACK_INT, lq, nint(wq(1), LAPACK_INT))
       call ensure_rvec(ws_work, lq)
 
@@ -619,11 +640,7 @@ module linalg
         call fatal_error('Error in subspace_svd_rb (fallback DORGQR): LAPACK error.')
       end if
 
-      call DGESDD(jobz, m1, n, ws_rst, lda_st, ws_sig, ws_u2, ldu, ws_vt, ldvt, &
-                  ws_work, lq, ws_iwork, info)
-      if(info /= 0) then
-        call fatal_error('Error in subspace_svd_rb (fallback DGESDD): LAPACK error.')
-      end if
+      call dgesdd_or_dgesvd(jobz, m1, n, ws_rst, lda_st, ws_sig, ws_u2, ldu, ws_vt, ldvt, 'subspace_svd_rb fallback')
     end if
 
     do i = 1, ns
@@ -921,15 +938,12 @@ subroutine rsvddcmpc(A,s,v)
     real(WP), dimension(:,:), intent(out) :: v
 
     integer :: nb_int, i
-    integer(LAPACK_INT) :: m, n, nb, lda, ldu, ldvt, info, lwork
-    real(WP) :: wq(1)
-    external :: DGESDD
+    integer(LAPACK_INT) :: m, n, nb, lda, ldu, ldvt
 
     m = size(A,1)
     n = size(A,2)
     nb = min(m,n)
     nb_int = int(nb)
-    info = 0
 
     if(size(v,1) /= int(n) .or. size(v,2) /= nb_int) then
       call fatal_error('Error in rsvddcmpr: Wrong dimensions of v.')
@@ -942,26 +956,13 @@ subroutine rsvddcmpc(A,s,v)
     call ensure_rmat(ws_u2, m, nb)
     call ensure_rmat(ws_vt, nb, n)
     call ensure_rvec(ws_sig, nb)
-    call ensure_ivec(ws_iwork, 8_LAPACK_INT * nb)
 
     lda  = int(size(ws_a, 1), LAPACK_INT)
     ldu  = int(size(ws_u2, 1), LAPACK_INT)
     ldvt = int(size(ws_vt, 1), LAPACK_INT)
     ws_a(1:m, 1:n) = A
 
-    lwork = -1_LAPACK_INT
-    call DGESDD('S', m, n, ws_a, lda, ws_sig, ws_u2, ldu, ws_vt, ldvt, &
-                wq, lwork, ws_iwork, info)
-    if(info /= 0) then
-      call fatal_error('Error in rsvddcmpr: DGESDD workspace query failed.')
-    end if
-    lwork = max(1_LAPACK_INT, nint(wq(1), LAPACK_INT))
-    call ensure_rvec(ws_work, lwork)
-    call DGESDD('S', m, n, ws_a, lda, ws_sig, ws_u2, ldu, ws_vt, ldvt, &
-                ws_work, lwork, ws_iwork, info)
-    if(info /= 0) then
-      call fatal_error('Error in rsvddcmpr: DGESDD failed.')
-    end if
+    call dgesdd_or_dgesvd('S', m, n, ws_a, lda, ws_sig, ws_u2, ldu, ws_vt, ldvt, 'rsvddcmpr')
 
     do i = 1, nb_int
       s(i) = ws_sig(nb_int - i + 1)
@@ -1136,15 +1137,13 @@ subroutine rsvddcmpc(A,s,v)
     real(WP), dimension(:), intent(out) :: s
     integer, intent(in), optional :: ns
     integer :: nb_int, nsig, i
-    integer(LAPACK_INT) :: m, n, nb, info, lda, lwork, ldu, ldvt
-    real(WP) :: wq(1), u_dum(1,1), vt_dum(1,1)
-    external :: DGESDD
+    integer(LAPACK_INT) :: m, n, nb, lda, ldu, ldvt
+    real(WP) :: u_dum(1,1), vt_dum(1,1)
 
     m = size(A,1)
     n = size(A,2)
     nb = min(m,n)
     nb_int = int(nb)
-    info = 0
     if(present(ns)) then
       nsig = min(nb_int, ns)
     else
@@ -1159,25 +1158,12 @@ subroutine rsvddcmpc(A,s,v)
 
     call ensure_rmat(ws_a, m, n)
     call ensure_rvec(ws_sig, nb)
-    call ensure_ivec(ws_iwork, 8_LAPACK_INT * nb)
     lda = int(size(ws_a, 1), LAPACK_INT)
     ws_a(1:m, 1:n) = A
 
     ldu = 1_LAPACK_INT
     ldvt = 1_LAPACK_INT
-    lwork = -1_LAPACK_INT
-    call DGESDD('N', m, n, ws_a, lda, ws_sig, u_dum, ldu, vt_dum, ldvt, &
-                wq, lwork, ws_iwork, info)
-    if(info /= 0) then
-      call fatal_error('Error in svdlistr: DGESDD workspace query failed.')
-    end if
-    lwork = max(1_LAPACK_INT, nint(wq(1), LAPACK_INT))
-    call ensure_rvec(ws_work, lwork)
-    call DGESDD('N', m, n, ws_a, lda, ws_sig, u_dum, ldu, vt_dum, ldvt, &
-                ws_work, lwork, ws_iwork, info)
-    if(info /= 0) then
-      call fatal_error('Error in svdlistr: DGESDD failed.')
-    end if
+    call dgesdd_or_dgesvd('N', m, n, ws_a, lda, ws_sig, u_dum, ldu, vt_dum, ldvt, 'svdlistr')
 
     do i = 1, nsig
       s(i) = ws_sig(nb_int - i + 1)
