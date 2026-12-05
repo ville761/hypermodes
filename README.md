@@ -171,7 +171,7 @@ m   value_1 values_2 ... value_k
 .      .      .          .
 ```
 
-where `value_k` is the m-th Fourier coefficient of the k-th eigenfunction with the eigenvalue in `eig`. All singular values below `sig0` will be interpreted as eigenfunctions so that should be made small enough for this task.
+where `value_k` is the m-th Fourier coefficient of the k-th eigenfunction with the eigenvalue in `eig`. All singular values below `sig0` will be interpreted as eigenfunctions so that should be made small enough for this task. It also automatically writes `ouf4` (`error_estimates` by default) from the same SVD/LOBPCG solve without repeating the eigensolve.
 
 ### task=3
 

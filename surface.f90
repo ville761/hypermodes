@@ -1125,13 +1125,13 @@ module surface
     return
   end subroutine solve_sector_modes
 
-subroutine writeevec(lam,sig0,nsig,nouf)
+subroutine writeevec(lam,sig0,nsig,nouf,err_out)
     ! write the eigenvector(s) corresponding to eigenvalue lam into a file
     ! These vectors are coefficients of the modes. If nsig > 1, multiplicity of
     ! the eigenvalue is assumed.
     ! Here the eigenvector coefficients are for non-normalized
     ! eigenfunctions. 
-    use linalg, only : subspace_svd, rlinsolve, rsvddcmp
+    use linalg, only : subspace_svd, rlinsolve, rsvddcmp, norm
     use basis, only : fz_both
     use util, only : sort
     implicit none
@@ -1140,10 +1140,11 @@ subroutine writeevec(lam,sig0,nsig,nouf)
     real(WP) :: sig0 ! threshold for singular values
     integer, intent(in) :: nsig ! (max) number of singular vectors requested
     integer, intent(in) :: nouf ! output channel number
+    real(WP), dimension(:), intent(out), optional :: err_out
 
     integer :: isig ! number of small singular values
 
-    real(WP) :: err1, deltalam
+    real(WP) :: err1, deltalam, c_err
     real(WP) :: symplform, normconst
     real(WP), dimension(:,:), allocatable :: Rmat, A_loc, B_loc
     real(WP), dimension(:,:), allocatable :: v,w,w_orig,sw1,sw2, tildew
@@ -1163,7 +1164,7 @@ subroutine writeevec(lam,sig0,nsig,nouf)
     real(WP), dimension(:,:), allocatable :: minner ! matrix of inner product of degenerate eigenvalues
 
     if(.not. is_legacy_mode) then
-      call writeevec_multi(lam, sig0, nsig, nouf)
+      call writeevec_multi(lam, sig0, nsig, nouf, err_out=err_out)
       return
     end if
 
@@ -1184,6 +1185,15 @@ subroutine writeevec(lam,sig0,nsig,nouf)
     allocate(sw1(nb11,nsig))
     allocate(sw2(nb11,nsig))
     call solve_sector_modes(A_loc, B_loc, nsig, s, w)
+    if(present(err_out)) then
+      if(size(err_out) < nsig) then
+        call fatal_error('Error in writeevec: err_out too small.')
+      end if
+      c_err = 5.0_wp * (33.0_wp / (LL**2) + 6.0_wp / LL + one)
+      do j = 1, nsig
+        err_out(j) = c_err * norm(matmul(A_loc, w(:, j))) / norm(w(:, j))
+      end do
+    end if
 
    
     ! time to count how many eigenvalue we have
@@ -3566,27 +3576,52 @@ subroutine tocomplex(x,y)
     deallocate(A_loc, RB_loc, sigs)
   end subroutine getrelsingval_multi
 
-  subroutine solve_multi_modes(lam, nsig_in, s_out, w_out, A_out)
+  subroutine solve_multi_modes(lam, nsig_in, s_out, w_out, A_out, err_out)
     ! Solve smallest nsig_in singular values and right-singular coefficient vectors on multi-chart surface.
-    use linalg, only : subspace_svd_rb, rlinsolve
+    use linalg, only : subspace_svd_rb, rlinsolve, norm
     real(WP), intent(in) :: lam
     integer, intent(in) :: nsig_in
     real(WP), dimension(:), intent(out) :: s_out
     real(WP), dimension(:,:), intent(out) :: w_out
     real(WP), dimension(:,:), intent(out), optional :: A_out
+    real(WP), dimension(:), intent(out), optional :: err_out
 
-    real(WP), dimension(:,:), allocatable :: A_loc, RB_loc, v_loc, R_loc
+    real(WP), dimension(:,:), allocatable :: A_loc, RB_loc, v_loc, R_loc, v_tilde, Aw_sp
     type(seam_block_t), dimension(:), allocatable :: seams_blk
     type(chart_rb_t), dimension(:), allocatable :: charts_rb
+    real(WP) :: c_err
     integer :: j
     logical :: converged
 
+    if(present(err_out)) then
+      c_err = 5.0_wp * (33.0_wp / (surf%LL**2) + 6.0_wp / surf%LL + one)
+    end if
+
     if(use_sparse_svd() .and. .not. present(A_out)) then
       call assemble_multi_sparse(lam, seams_blk, charts_rb)
-      call solve_multi_modes_sparse(seams_blk, charts_rb, nsig_in, s_out(1:nsig_in), converged, &
-        w_out=w_out(1:surf%n2, 1:nsig_in))
+      if(present(err_out)) then
+        allocate(v_tilde(surf%n2, nsig_in), Aw_sp(surf%n1, nsig_in))
+        call solve_multi_modes_sparse(seams_blk, charts_rb, nsig_in, s_out(1:nsig_in), converged, &
+          w_out=w_out(1:surf%n2, 1:nsig_in), x_out=v_tilde)
+        if(converged) then
+          call apply_Atilde(seams_blk, charts_rb, v_tilde, Aw_sp)
+          call free_sparse_data(seams_blk, charts_rb)
+          do j = 1, nsig_in
+            err_out(j) = c_err * norm(Aw_sp(:, j)) / norm(w_out(1:surf%n2, j))
+          end do
+          deallocate(v_tilde, Aw_sp)
+          return
+        end if
+        deallocate(v_tilde, Aw_sp)
+      else
+        call solve_multi_modes_sparse(seams_blk, charts_rb, nsig_in, s_out(1:nsig_in), converged, &
+          w_out=w_out(1:surf%n2, 1:nsig_in))
+        if(converged) then
+          call free_sparse_data(seams_blk, charts_rb)
+          return
+        end if
+      end if
       call free_sparse_data(seams_blk, charts_rb)
-      if(converged) return
       write(error_unit, '(A,G14.6)') 'Warning in surface::solve_multi_modes: Sparse LOBPCG fell back to dense SVD at lam = ', lam
     end if
 
@@ -3597,11 +3632,16 @@ subroutine tocomplex(x,y)
     do j = 1, nsig_in
       call rlinsolve(R_loc, v_loc(:, j), w_out(1:surf%n2, j))
     end do
+    if(present(err_out)) then
+      do j = 1, nsig_in
+        err_out(j) = c_err * norm(matmul(A_loc, w_out(1:surf%n2, j))) / norm(w_out(1:surf%n2, j))
+      end do
+    end if
     if(present(A_out)) A_out = A_loc
     deallocate(A_loc, RB_loc, v_loc, R_loc)
   end subroutine solve_multi_modes
 
-  subroutine compute_orthonormal_modes_multi(lam, sig0_in, nsig_in, isig_out, w_out, caller_name)
+  subroutine compute_orthonormal_modes_multi(lam, sig0_in, nsig_in, isig_out, w_out, caller_name, err_out)
     ! Shared Green's formula L^2(Sigma) normalization and degenerate-subspace orthonormalization.
     use linalg, only : rsvddcmp
     real(WP), intent(in) :: lam, sig0_in
@@ -3609,6 +3649,7 @@ subroutine tocomplex(x,y)
     integer, intent(out) :: isig_out
     real(WP), dimension(:,:), intent(out) :: w_out
     character(len=*), intent(in) :: caller_name
+    real(WP), dimension(:), intent(out), optional :: err_out
 
     real(WP), dimension(:), allocatable :: s, esigs
     real(WP), dimension(:,:), allocatable :: sw1_u, sw1_dn, sw2_u, sw2_dn, minner, esv, tildew
@@ -3621,7 +3662,7 @@ subroutine tocomplex(x,y)
     end if
 
     allocate(s(nsig_in))
-    call solve_multi_modes(lam, nsig_in, s, w_out)
+    call solve_multi_modes(lam, nsig_in, s, w_out, err_out=err_out)
     isig_out = 0
     do j = 1, nsig_in
       if(s(j) < sig0_in) isig_out = isig_out + 1
@@ -3686,16 +3727,17 @@ subroutine tocomplex(x,y)
     deallocate(s, sw1_u, sw1_dn, sw2_u, sw2_dn)
   end subroutine compute_orthonormal_modes_multi
 
-  subroutine writeevec_multi(lam, sig0_in, nsig_in, nouf)
+  subroutine writeevec_multi(lam, sig0_in, nsig_in, nouf, err_out)
     ! Write L^2-orthonormal multi-chart eigenfunction coefficients to file channel nouf.
     real(WP), intent(in) :: lam, sig0_in
     integer, intent(in) :: nsig_in, nouf
+    real(WP), dimension(:), intent(out), optional :: err_out
     real(WP), dimension(:,:), allocatable :: w
     character(len=12) :: muoto
     integer :: isig, k, j, Nk, c0, c1_idx, im, m_val, parity
 
     allocate(w(surf%n2, nsig_in))
-    call compute_orthonormal_modes_multi(lam, sig0_in, nsig_in, isig, w, 'writeevec_multi')
+    call compute_orthonormal_modes_multi(lam, sig0_in, nsig_in, isig, w, 'writeevec_multi', err_out=err_out)
 
     inquire(nouf, form=muoto)
     if(muoto == 'FORMATTED') then
@@ -3729,50 +3771,22 @@ subroutine tocomplex(x,y)
 
   subroutine compute_error_multi(lam, nsig_in, err_out)
     ! Compute a posteriori eigenvalue error bounds on multi-chart surface.
-    use linalg, only : norm
     real(WP), intent(in) :: lam
     integer, intent(in) :: nsig_in
     real(WP), dimension(:), intent(out) :: err_out
 
-    real(WP), dimension(:,:), allocatable :: A_loc, w, v_tilde, Aw_sp
+    real(WP), dimension(:,:), allocatable :: w
     real(WP), dimension(:), allocatable :: s
-    type(seam_block_t), dimension(:), allocatable :: seams_blk
-    type(chart_rb_t), dimension(:), allocatable :: charts_rb
-    integer :: ns, j
-    real(WP) :: c_err
-    logical :: converged
+    integer :: ns
 
     ns = min(surf%n1, surf%n2)
     if(nsig_in < 1 .or. nsig_in > ns .or. size(err_out) < nsig_in) then
       call fatal_error('Error in compute_error_multi: nsig out of valid range.')
     end if
-    c_err = 5.0_wp * (33.0_wp / (surf%LL**2) + 6.0_wp / surf%LL + one)
 
-    if(use_sparse_svd()) then
-      allocate(w(surf%n2, nsig_in), v_tilde(surf%n2, nsig_in), s(nsig_in), Aw_sp(surf%n1, nsig_in))
-      call assemble_multi_sparse(lam, seams_blk, charts_rb)
-      call solve_multi_modes_sparse(seams_blk, charts_rb, nsig_in, s, converged, &
-        w_out=w, x_out=v_tilde)
-      if(converged) then
-        call apply_Atilde(seams_blk, charts_rb, v_tilde, Aw_sp)
-        call free_sparse_data(seams_blk, charts_rb)
-        do j = 1, nsig_in
-          err_out(j) = c_err * norm(Aw_sp(:, j)) / norm(w(:, j))
-        end do
-        deallocate(w, v_tilde, s, Aw_sp)
-        return
-      end if
-      call free_sparse_data(seams_blk, charts_rb)
-      deallocate(w, v_tilde, s, Aw_sp)
-      write(error_unit, '(A,G14.6)') 'Warning in surface::compute_error_multi: Sparse LOBPCG fell back to dense SVD at lam = ', lam
-    end if
-
-    allocate(A_loc(surf%n1, surf%n2), w(surf%n2, nsig_in), s(nsig_in))
-    call solve_multi_modes(lam, nsig_in, s, w, A_out=A_loc)
-    do j = 1, nsig_in
-      err_out(j) = c_err * norm(matmul(A_loc, w(:, j))) / norm(w(:, j))
-    end do
-    deallocate(A_loc, w, s)
+    allocate(w(surf%n2, nsig_in), s(nsig_in))
+    call solve_multi_modes(lam, nsig_in, s, w, err_out=err_out(1:nsig_in))
+    deallocate(w, s)
   end subroutine compute_error_multi
 
   subroutine scan_pants_grid_half(pg, dl_in, x_offset, is_left, delta, fill, ng_pos, nin_pos, grid)

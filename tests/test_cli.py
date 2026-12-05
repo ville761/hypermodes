@@ -114,6 +114,13 @@ atol = 1.0e-12
             floats = parse_float_tokens(" ".join(parts[1:]))
             self.assertEqual(len(floats), 6)
             self.assertTrue(all(math.isfinite(x) for x in floats))
+        self.assertIn("error_estimates", outputs)
+        err_vals = parse_float_tokens(outputs["error_estimates"].splitlines()[0])
+        self.assertEqual(len(err_vals[1:]), 5)
+        for e in err_vals[1:4]:
+            self.assertLess(e, 1.0e-4)
+        for e in err_vals[4:]:
+            self.assertGreater(e, 1.0)
 
     def test_task3_refinement(self):
         proc, outputs = run_hypermodes(
@@ -366,12 +373,16 @@ bisec = .true.
         self.assertEqual(proc2.returncode, 0, proc2.stderr)
         v_lines = [ln for ln in out2["v.0001"].splitlines() if ln.strip()]
         self.assertEqual(len(v_lines), 2 * 2 * (2 * 28 + 1))
+        self.assertIn("error_estimates", out2)
+        err_vals2 = parse_float_tokens(out2["error_estimates"].splitlines()[0])
 
         proc4, out4 = run_hypermodes(f"task = 4\n{common}", extra_files={"eig": eig_str})
         self.assertEqual(proc4.returncode, 0, proc4.stderr)
         err_vals = parse_float_tokens(out4["error_estimates"].splitlines()[0])
         self.assertTrue(all(e < 1.0e-4 for e in err_vals[1:4]))
         self.assertGreater(err_vals[4], 1.0)
+        for e2, e4 in zip(err_vals2, err_vals):
+            self.assertAlmostEqual(e2, e4, delta=1.0e-12)
 
         proc5, out5 = run_hypermodes(f"task = 5\n{common}\ndl = 0.5", extra_files={"eig": eig_str})
         self.assertEqual(proc5.returncode, 0, proc5.stderr)

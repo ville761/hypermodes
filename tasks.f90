@@ -238,12 +238,12 @@ end subroutine task1
 
 
 subroutine task2(infile,ell1,ell2,ell3,t1,t2,t3,N,nb1,rc,nr, &
-  rtol,atol,tans,sig0,nsig,genus,ell_arr,twist_arr,pants_arr,chart_mode,svd_mode)
+  rtol,atol,tans,sig0,nsig,ouf4,genus,ell_arr,twist_arr,pants_arr,chart_mode,svd_mode)
 
   !-----------------------------------------------------------------------------!
   ! This task  writes the eigenvectors obtained                                 !
   ! These vectors give the coefficients for each mode when the eigenfunction is !
-  ! expanded in them.                                                           !
+  ! expanded in them, and optionally writes a posteriori error estimates (ouf4).!
   !-----------------------------------------------------------------------------!
 
   use params
@@ -257,14 +257,17 @@ subroutine task2(infile,ell1,ell2,ell3,t1,t2,t3,N,nb1,rc,nr, &
   real(WP), intent(in) :: rc,rtol,atol,sig0
   logical, intent(in) :: tans
   integer, intent(in) :: nsig
+  character(len=*), intent(in), optional :: ouf4
   integer, intent(in), optional :: genus, chart_mode, svd_mode
   real(WP), dimension(:), intent(in), optional :: ell_arr, twist_arr
   integer, dimension(:,:), intent(in), optional :: pants_arr
 
   real(WP), dimension(:), allocatable :: lams
+  real(WP), dimension(:,:), allocatable :: err_all
   real(WP) :: lam
   integer :: ilam,i0,nlam,iovar,iu_out
   character(len=8) :: ouf
+  character(len=100) :: fm2
   character(len=200) :: iomsg_buf
   
   ! read the eigenvalues from the given file
@@ -311,6 +314,10 @@ subroutine task2(infile,ell1,ell2,ell3,t1,t2,t3,N,nb1,rc,nr, &
     write(*,*) 'lambda = ', lams(ilam)
   end do
 
+  if(present(ouf4)) then
+    allocate(err_all(nsig, nlam))
+  end if
+
 !$omp parallel do default(shared) private(ilam, lam, ouf, iu_out, iovar, iomsg_buf) schedule(dynamic, 1)
   do ilam = 1,nlam
     lam = lams(ilam)
@@ -319,10 +326,45 @@ subroutine task2(infile,ell1,ell2,ell3,t1,t2,t3,N,nb1,rc,nr, &
     if(iovar /= 0) then
       call fatal_error('Error in task2: Cannot open ' // trim(ouf) // ': ' // trim(iomsg_buf))
     end if
-    call writeevec(lam,sig0,nsig,iu_out)
+    if(present(ouf4)) then
+      call writeevec(lam,sig0,nsig,iu_out,err_out=err_all(:, ilam))
+    else
+      call writeevec(lam,sig0,nsig,iu_out)
+    end if
     close(iu_out)
   end do
 !$omp end parallel do
+
+  if(present(ouf4)) then
+    if(prec < 10) then
+      if(nsig < 9) then
+        write(fm2,11) nsig+1,prec+10,prec
+      else
+        write(fm2,12) nsig+1,prec+10,prec
+      end if
+    else
+      if(nsig < 9) then
+        write(fm2,14) nsig+1,prec+10,prec
+      else
+        write(fm2,15) nsig+1,prec+10,prec
+      end if
+    end if
+11  format('(',I1,'G',I2,'.',I1,')')
+12  format('(',I2,'G',I2,'.',I1,')')
+14  format('(',I1,'G',I2,'.',I2,')')
+15  format('(',I2,'G',I2,'.',I2,')')
+
+    open(99,file=ouf4,status='unknown',iostat=iovar,iomsg=iomsg_buf)
+    if(iovar /= 0) then
+      call fatal_error('Error in task2: Cannot open ' // trim(ouf4) // ': ' // trim(iomsg_buf))
+    end if
+    do ilam = 1, nlam
+      write(99,fm2) lams(ilam), err_all(:, ilam)
+    end do
+    close(99)
+    deallocate(err_all)
+  end if
+  deallocate(lams)
 
   return
 end subroutine task2

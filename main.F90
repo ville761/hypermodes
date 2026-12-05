@@ -263,11 +263,11 @@ program emodes
     case(2)
       if(use_general) then
         call task2(ouf2,ell1,ell2,ell3,t1,t2,t3,N,nb1,rc,nr,rtol,atol, &
-          tans,sig0,nsig,genus=genus,ell_arr=ell(1:ncuffs), &
+          tans,sig0,nsig,ouf4=ouf4,genus=genus,ell_arr=ell(1:ncuffs), &
           twist_arr=twist(1:ncuffs),pants_arr=pants(:,1:npants),chart_mode=chart_mode,svd_mode=svd_mode)
       else
         call task2(ouf2,ell1,ell2,ell3,t1,t2,t3,N,nb1,rc,nr,rtol,atol, &
-          tans,sig0,nsig)
+          tans,sig0,nsig,ouf4=ouf4)
       end if
     case(3)
       if(use_general) then
