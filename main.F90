@@ -35,20 +35,23 @@ program emodes
 #if MPI==1
   use mpi
 #endif
+!$ use omp_lib
   use params
   use tasks
   use util, only : acosh
   implicit none
+  real(WP), parameter :: UNSET_DLAM1 = -huge(one)
   real(WP) :: ell1,ell2,ell3 ! length parameters
   real(WP) :: t1,t2,t3 ! twisting parameters
   real(WP) :: dl ! size of unit cell for plotting
   integer :: N, nb1, nsig, nbi, ns, nr, task, iovar
-  integer :: ierr,my_id,nthreads
+  integer :: ierr,my_id,nthreads,omp_threads
   integer :: genus, chart_mode, svd_mode, npants, ncuffs, nargs, arg_len, arg_stat
   real(WP) :: ell(MAX_CUFFS), twist(MAX_CUFFS)
   integer :: pants(3, MAX_PANTS)
   real(WP) :: lam0,lam1,dlam1,dlam2,rc,sig0,rtol,atol,lam02,lam12,d,ld,p(6),Lp
   logical :: thereis,bisec,tans,use_general,explicit_input
+  character(len=24) :: mode_str, svd_str
   character(len=100) :: ouf,ouf2,ouf3,ouf4,ouf5,sigf,eigf
   character(len=200) :: iomsg_buf
   character(len=512) :: input_file
@@ -112,8 +115,9 @@ program emodes
   ouf4 = 'error_estimates'
   ouf5 = 'psi-data'
   rc = -0.8_wp
-  ! minimum dlam
-  dlam1 = 0.001_wp
+  ! minimum dlam (sentinel resolved after reading genus; defaults to 1e-3 for g=2
+  ! and min(5e-3, 0.05/(g-1)) for higher genus)
+  dlam1 = UNSET_DLAM1
   ! maximum dlam 
   dlam2 = 0.1_wp
   ! number of singular values requested
@@ -180,8 +184,6 @@ program emodes
     end if
     close(98)
   end if
-  write(*,nml=input)
-
   if(N < 0 .or. nb1 < 2 .or. nr < 2) then
     call fatal_error('Error in input.dat: Invalid N (< 0), nb1 (< 2), or nr (< 2).')
   end if
@@ -190,12 +192,6 @@ program emodes
   end if
   if(nsig < 1) then
     call fatal_error('Error in input.dat: nsig must be >= 1.')
-  end if
-  if(task == 1 .and. (dlam1 <= zero .or. lam1 < lam0 .or. dlam2 < zero)) then
-    call fatal_error('Error in input.dat: Invalid lambda range or step parameters for task 1.')
-  end if
-  if(task == 5 .and. dl <= zero) then
-    call fatal_error('Error in input.dat: dl must be > 0 for task 5.')
   end if
 
   use_general = (genus /= 2 .or. any(pants /= 0) .or. any(ell > zero) .or. chart_mode /= 0 .or. svd_mode /= 0)
@@ -226,6 +222,60 @@ program emodes
     !for compatibility with Peter Buser's convention flip t2 -> 1-t2, t3 -> 1-t3
     t2 = 1.0_wp - t2
     t3 = 1.0_wp - t3
+  end if
+
+  if(dlam1 == UNSET_DLAM1) then
+    if(task == 1 .and. genus > 2) then
+      dlam1 = min(5.0e-3_wp, 0.05_wp / real(genus - 1, wp))
+    else
+      dlam1 = 1.0e-3_wp
+    end if
+  end if
+
+  if(task == 1 .and. (dlam1 <= zero .or. lam1 < lam0 .or. dlam2 < zero)) then
+    call fatal_error('Error in input.dat: Invalid lambda range or step parameters for task 1.')
+  end if
+  if(task == 5 .and. dl <= zero) then
+    call fatal_error('Error in input.dat: dl must be > 0 for task 5.')
+  end if
+
+  omp_threads = 1
+  !$ omp_threads = omp_get_max_threads()
+  if(.not. use_general) then
+    mode_str = 'legacy'
+  else if(chart_mode == 1) then
+    mode_str = 'chart_mode=1'
+  else if(chart_mode == 2) then
+    mode_str = 'chart_mode=2'
+  else
+    mode_str = 'chart_mode=auto'
+  end if
+  if(.not. use_general .or. svd_mode == 1) then
+    svd_str = 'dense'
+  else if(svd_mode == 2) then
+    svd_str = 'sparse'
+  else
+    svd_str = 'auto'
+  end if
+  if(task >= 1 .and. task <= 5) then
+    write(*,'(A,I1,A,I0,5A,I0)') 'hypermodes: task=', task, '  genus=', genus, &
+      '  mode=', trim(mode_str), '  svd=', trim(svd_str), '  threads=', omp_threads
+    write(*,'(A,I0,A,I0,A,I0,A,I0,A,G10.3,A,L1,A,G10.3)') &
+      'discretization: N=', N, '  nb1=', nb1, '  nr=', nr, '  nsig=', nsig, &
+      '  sig0=', sig0, '  tans=', tans, '  rtol=', rtol
+    select case(task)
+      case(1)
+        write(*,'(A,G11.4,A,G11.4,A,G11.4,A,G11.4,A,L1,A,I0)') &
+          'scan: lam=[', lam0, ', ', lam1, ']  dlam1=', dlam1, '  dlam2=', dlam2, &
+          '  bisec=', bisec, '  nbi=', nbi
+      case(2, 4)
+        write(*,'(4A)') 'input: eig=', trim(ouf2), '  out=', trim(ouf4)
+      case(3)
+        write(*,'(A,G11.4,A,I0,4A)') 'refine: dlam1=', dlam1, '  nbi=', nbi, &
+          '  in=', trim(ouf2), '  out=', trim(ouf3)
+      case(5)
+        write(*,'(3A,G11.4)') 'input: eig=', trim(ouf2), '  dl=', dl
+    end select
   end if
 
   select case(task)
@@ -263,11 +313,11 @@ program emodes
     case(2)
       if(use_general) then
         call task2(ouf2,ell1,ell2,ell3,t1,t2,t3,N,nb1,rc,nr,rtol,atol, &
-          tans,sig0,nsig,ouf4=ouf4,genus=genus,ell_arr=ell(1:ncuffs), &
+          tans,sig0,nsig,ouf4=ouf4,alt_infile=ouf3,genus=genus,ell_arr=ell(1:ncuffs), &
           twist_arr=twist(1:ncuffs),pants_arr=pants(:,1:npants),chart_mode=chart_mode,svd_mode=svd_mode)
       else
         call task2(ouf2,ell1,ell2,ell3,t1,t2,t3,N,nb1,rc,nr,rtol,atol, &
-          tans,sig0,nsig,ouf4=ouf4)
+          tans,sig0,nsig,ouf4=ouf4,alt_infile=ouf3)
       end if
     case(3)
       if(use_general) then
@@ -281,20 +331,20 @@ program emodes
     case(4)
       if(use_general) then
         call task4(ouf2,ouf4,ell1,ell2,ell3,t1,t2,t3,N,nb1,rc,nr,rtol,atol, &
-          tans,sig0,nsig,genus=genus,ell_arr=ell(1:ncuffs), &
+          tans,sig0,nsig,alt_infile=ouf3,genus=genus,ell_arr=ell(1:ncuffs), &
           twist_arr=twist(1:ncuffs),pants_arr=pants(:,1:npants),chart_mode=chart_mode,svd_mode=svd_mode)
       else
         call task4(ouf2,ouf4,ell1,ell2,ell3,t1,t2,t3,N,nb1,rc,nr,rtol,atol, &
-          tans,sig0,nsig)
+          tans,sig0,nsig,alt_infile=ouf3)
       end if
     case(5)
       if(use_general) then
         call task5(ouf2,ouf5,ell1,ell2,ell3,t1,t2,t3,N,nb1,rc,nsig,nr,rtol,atol, &
-          dl,sig0,tans,genus=genus,ell_arr=ell(1:ncuffs), &
+          dl,sig0,tans,alt_infile=ouf3,genus=genus,ell_arr=ell(1:ncuffs), &
           twist_arr=twist(1:ncuffs),pants_arr=pants(:,1:npants),chart_mode=chart_mode,svd_mode=svd_mode)
       else
         call task5(ouf2,ouf5,ell1,ell2,ell3,t1,t2,t3,N,nb1,rc,nsig,nr,rtol,atol, &
-          dl,sig0,tans)
+          dl,sig0,tans,alt_infile=ouf3)
       end if
     case default
       call fatal_error('Error: Unknown task.')

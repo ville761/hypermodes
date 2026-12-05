@@ -21,6 +21,10 @@ def parse_float_tokens(line):
     return [float(tok.replace("D", "E").replace("d", "e")) for tok in line.split()]
 
 
+def data_lines(text):
+    return [ln for ln in text.splitlines() if ln.strip() and not ln.lstrip().startswith("#")]
+
+
 def run_hypermodes(namelist_body, extra_files=None, timeout=60):
     if not HYPERMODES_BIN.exists():
         raise FileNotFoundError(f"hypermodes binary not found at {HYPERMODES_BIN}")
@@ -73,7 +77,7 @@ atol = 1.0e-12
             self.assertIn(fname, outputs)
             self.assertTrue(outputs[fname].strip(), f"{fname} was empty")
 
-        eig_lines = [ln for ln in outputs["eig.000"].splitlines() if ln.strip()]
+        eig_lines = data_lines(outputs["eig.000"])
         expected = [
             (3.83888725884306, 3),
             (5.35360134118940, 4),
@@ -115,7 +119,7 @@ atol = 1.0e-12
             self.assertEqual(len(floats), 6)
             self.assertTrue(all(math.isfinite(x) for x in floats))
         self.assertIn("error_estimates", outputs)
-        err_vals = parse_float_tokens(outputs["error_estimates"].splitlines()[0])
+        err_vals = parse_float_tokens(data_lines(outputs["error_estimates"])[0])
         self.assertEqual(len(err_vals[1:]), 5)
         for e in err_vals[1:4]:
             self.assertLess(e, 1.0e-4)
@@ -141,7 +145,7 @@ atol = 1.0e-12
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn("eig2.000", outputs)
-        vals = parse_float_tokens(outputs["eig2.000"].splitlines()[0])
+        vals = parse_float_tokens(data_lines(outputs["eig2.000"])[0])
         self.assertAlmostEqual(vals[0], 3.83888725884306, delta=1.0e-9)
         self.assertLess(vals[1], 1.0e-8)
 
@@ -163,7 +167,7 @@ atol = 1.0e-12
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn("error_estimates", outputs)
-        vals = parse_float_tokens(outputs["error_estimates"].splitlines()[0])
+        vals = parse_float_tokens(data_lines(outputs["error_estimates"])[0])
         errs = vals[1:]
         self.assertEqual(len(errs), 5)
         for e in errs[:3]:
@@ -231,12 +235,12 @@ atol = 1.0e-12
 """
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        sig_lines = [ln for ln in outputs["sig.000"].splitlines() if ln.strip()]
+        sig_lines = data_lines(outputs["sig.000"])
         self.assertTrue(sig_lines)
         for ln in sig_lines:
             vals = parse_float_tokens(ln)
             self.assertTrue(all(math.isfinite(x) and x >= 0.0 for x in vals))
-        eig_lines = [ln for ln in outputs["eig.000"].splitlines() if ln.strip()]
+        eig_lines = data_lines(outputs["eig.000"])
         self.assertTrue(eig_lines, "Expected at least one eigenvalue on twisted surface")
         eig_vals = parse_float_tokens(eig_lines[0])
         lam0_found = eig_vals[0]
@@ -274,7 +278,7 @@ atol = 1.0e-12
             extra_files={"eig": f"{lam0_found:.15f}\n"},
         )
         self.assertEqual(proc4.returncode, 0, proc4.stderr)
-        err_vals = parse_float_tokens(out4["error_estimates"].splitlines()[0])
+        err_vals = parse_float_tokens(data_lines(out4["error_estimates"])[0])
         self.assertLess(err_vals[1], 1.0e-5)
 
     def test_negative_invalid_parameters(self):
@@ -361,7 +365,7 @@ bisec = .true.
 """
         )
         self.assertEqual(proc1.returncode, 0, proc1.stderr)
-        eig_lines = [ln for ln in out1["eig.000"].splitlines() if ln.strip()]
+        eig_lines = data_lines(out1["eig.000"])
         self.assertEqual(len(eig_lines), 1)
         vals = parse_float_tokens(eig_lines[0])
         self.assertAlmostEqual(vals[0], 3.83888725884306, delta=1.0e-8)
@@ -374,11 +378,11 @@ bisec = .true.
         v_lines = [ln for ln in out2["v.0001"].splitlines() if ln.strip()]
         self.assertEqual(len(v_lines), 2 * 2 * (2 * 28 + 1))
         self.assertIn("error_estimates", out2)
-        err_vals2 = parse_float_tokens(out2["error_estimates"].splitlines()[0])
+        err_vals2 = parse_float_tokens(data_lines(out2["error_estimates"])[0])
 
         proc4, out4 = run_hypermodes(f"task = 4\n{common}", extra_files={"eig": eig_str})
         self.assertEqual(proc4.returncode, 0, proc4.stderr)
-        err_vals = parse_float_tokens(out4["error_estimates"].splitlines()[0])
+        err_vals = parse_float_tokens(data_lines(out4["error_estimates"])[0])
         self.assertTrue(all(e < 1.0e-4 for e in err_vals[1:4]))
         self.assertGreater(err_vals[4], 1.0)
         for e2, e4 in zip(err_vals2, err_vals):
@@ -425,8 +429,8 @@ atol = 1.0e-12
         self.assertEqual(proc_th.returncode, 0, proc_th.stderr)
         self.assertEqual(proc_db.returncode, 0, proc_db.stderr)
 
-        eigs_th = [parse_float_tokens(ln) for ln in out_th["eig.000"].splitlines() if ln.strip()]
-        eigs_db = [parse_float_tokens(ln) for ln in out_db["eig.000"].splitlines() if ln.strip()]
+        eigs_th = [parse_float_tokens(ln) for ln in data_lines(out_th["eig.000"])]
+        eigs_db = [parse_float_tokens(ln) for ln in data_lines(out_db["eig.000"])]
         self.assertGreaterEqual(len(eigs_th), 2)
         self.assertEqual(len(eigs_th), len(eigs_db))
         for r_th, r_db in zip(eigs_th, eigs_db):
@@ -466,8 +470,8 @@ atol = 1.0e-12
         )
         self.assertEqual(proc_b.returncode, 0, proc_b.stderr)
         self.assertEqual(proc_a.returncode, 0, proc_a.stderr)
-        eigs_b = [parse_float_tokens(ln) for ln in out_b["eig.000"].splitlines() if ln.strip()]
-        eigs_a = [parse_float_tokens(ln) for ln in out_a["eig.000"].splitlines() if ln.strip()]
+        eigs_b = [parse_float_tokens(ln) for ln in data_lines(out_b["eig.000"])]
+        eigs_a = [parse_float_tokens(ln) for ln in data_lines(out_a["eig.000"])]
         self.assertEqual(len(eigs_b), 1)
         self.assertEqual(len(eigs_a), 1)
         lam_b = eigs_b[0][0]
@@ -484,7 +488,7 @@ atol = 1.0e-12
             extra_files={"eig": eig_str},
         )
         self.assertEqual(proc_b4.returncode, 0, proc_b4.stderr)
-        err_vals = parse_float_tokens(out_b4["error_estimates"].splitlines()[0])
+        err_vals = parse_float_tokens(data_lines(out_b4["error_estimates"])[0])
         self.assertTrue(all(e < 1.0e-2 for e in err_vals[1:9]))
         self.assertGreater(err_vals[9], 1.0)
 
@@ -532,7 +536,7 @@ atol = 1.0e-12
 """
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        eigs = [parse_float_tokens(ln) for ln in out["eig.000"].splitlines() if ln.strip()]
+        eigs = [parse_float_tokens(ln) for ln in data_lines(out["eig.000"])]
         self.assertEqual(len(eigs), 1)
         self.assertAlmostEqual(eigs[0][0], 1.91690, delta=5.0e-4)
         self.assertTrue(all(s < 1.0e-4 for s in eigs[0][1:7]))
@@ -568,7 +572,7 @@ atol = 1.0e-12
             base_cfg + "lam0 = 0.70\nlam1 = 0.85\ndlam1 = 0.01\ndlam2 = 0.1\nnbi = 7\nbisec = .true.\n"
         )
         self.assertEqual(proc0.returncode, 0, proc0.stderr)
-        eigs0 = [parse_float_tokens(ln) for ln in out0["eig.000"].splitlines() if ln.strip()]
+        eigs0 = [parse_float_tokens(ln) for ln in data_lines(out0["eig.000"])]
         self.assertEqual(len(eigs0), 1)
         self.assertAlmostEqual(eigs0[0][0], 0.7734715, delta=1.0e-5)
         self.assertTrue(all(s < 1.0e-6 for s in eigs0[0][1:3]))
@@ -578,7 +582,7 @@ atol = 1.0e-12
             base_cfg + "lam0 = 3.75\nlam1 = 3.92\ndlam1 = 0.01\ndlam2 = 0.1\nnbi = 7\nbisec = .true.\n"
         )
         self.assertEqual(proc1.returncode, 0, proc1.stderr)
-        eigs1 = [parse_float_tokens(ln) for ln in out1["eig.000"].splitlines() if ln.strip()]
+        eigs1 = [parse_float_tokens(ln) for ln in data_lines(out1["eig.000"])]
         self.assertEqual(len(eigs1), 1)
         self.assertAlmostEqual(eigs1[0][0], 3.83888725884306, delta=1.0e-6)
         self.assertTrue(all(s < 1.0e-6 for s in eigs1[0][1:4]))
@@ -591,7 +595,7 @@ atol = 1.0e-12
                     + f"lam0 = {lam_ref:.15f}\nlam1 = {lam_ref:.15f}\ndlam1 = 0.1\ndlam2 = 0.1\nnbi = 1\nbisec = .false.\n"
                 )
                 self.assertEqual(proc_s.returncode, 0, proc_s.stderr)
-                sig_row = parse_float_tokens(out_s["sig.000"].splitlines()[0])[1:]
+                sig_row = parse_float_tokens(data_lines(out_s["sig.000"])[0])[1:]
                 self.assertTrue(all(s < 1.0e-6 for s in sig_row[:mult]))
                 self.assertGreater(sig_row[mult], 1.0e-3)
 
@@ -628,9 +632,9 @@ atol = 1.0e-12
         self.assertEqual(proc_s1.returncode, 0, proc_s1.stderr)
         self.assertEqual(proc_s1_sp.returncode, 0, proc_s1_sp.stderr)
         self.assertEqual(proc_s2.returncode, 0, proc_s2.stderr)
-        sig1 = parse_float_tokens(out_s1["sig.000"].splitlines()[0])[1:]
-        sig1_sp = parse_float_tokens(out_s1_sp["sig.000"].splitlines()[0])[1:]
-        sig2 = parse_float_tokens(out_s2["sig.000"].splitlines()[0])[1:]
+        sig1 = parse_float_tokens(data_lines(out_s1["sig.000"])[0])[1:]
+        sig1_sp = parse_float_tokens(data_lines(out_s1_sp["sig.000"])[0])[1:]
+        sig2 = parse_float_tokens(data_lines(out_s2["sig.000"])[0])[1:]
         for a, b, c in zip(sig1, sig1_sp, sig2):
             self.assertAlmostEqual(a, b, delta=1.0e-8)
             self.assertAlmostEqual(b, c, delta=1.0e-8)
@@ -643,8 +647,8 @@ atol = 1.0e-12
         )
         self.assertEqual(proc_e1.returncode, 0, proc_e1.stderr)
         self.assertEqual(proc_e2.returncode, 0, proc_e2.stderr)
-        eigs1 = [parse_float_tokens(ln) for ln in out_e1["eig.000"].splitlines() if ln.strip()]
-        eigs2 = [parse_float_tokens(ln) for ln in out_e2["eig.000"].splitlines() if ln.strip()]
+        eigs1 = [parse_float_tokens(ln) for ln in data_lines(out_e1["eig.000"])]
+        eigs2 = [parse_float_tokens(ln) for ln in data_lines(out_e2["eig.000"])]
         self.assertEqual(len(eigs1), 2)
         self.assertEqual(len(eigs2), 2)
         for r1, r2, expected in zip(eigs1, eigs2, [0.27087447, 0.28524341]):
@@ -686,7 +690,7 @@ atol = 1.0e-12
                 timeout=60,
             )
             self.assertEqual(proc.returncode, 0, proc.stderr)
-            eigs = [parse_float_tokens(ln) for ln in (tmp / "eig.000").read_text().splitlines() if ln.strip()]
+            eigs = [parse_float_tokens(ln) for ln in data_lines((tmp / "eig.000").read_text())]
             self.assertEqual(len(eigs), 1)
             self.assertAlmostEqual(eigs[0][0], 3.83888725884306, delta=1.0e-8)
 
@@ -750,6 +754,196 @@ ell(1:6) = 4.0, 4.0, 4.0, 4.0, 4.0, 4.0
                 proc, _ = run_hypermodes(body)
                 self.assertNotEqual(proc.returncode, 0)
                 self.assertTrue(proc.stderr.strip(), f"Expected stderr message for {label}")
+
+    def test_headers_and_comment_skipping(self):
+        proc1, out1 = run_hypermodes(
+            f"""
+task = 1
+{BOLZA_PARAMS}
+N = 25
+nb1 = 16
+nr = 8
+lam0 = 3.6
+lam1 = 4.1
+dlam1 = 0.02
+dlam2 = 0.1
+nsig = 4
+nbi = 7
+sig0 = 0.1
+bisec = .true.
+rtol = 1.0e-12
+atol = 1.0e-12
+"""
+        )
+        self.assertEqual(proc1.returncode, 0, proc1.stderr)
+        self.assertTrue(out1["sig.000"].splitlines()[0].startswith("# lambda"))
+        self.assertTrue(out1["eig.000"].splitlines()[0].startswith("# lambda"))
+
+        commented = "# header\n\n  # indented comment\n3.83888725884306  1.0e-9\n"
+        proc3, out3 = run_hypermodes(
+            f"""
+task = 3
+{BOLZA_PARAMS}
+N = 25
+nb1 = 16
+nr = 8
+dlam1 = 0.005
+nbi = 7
+nsig = 4
+rtol = 1.0e-12
+atol = 1.0e-12
+""",
+            extra_files={"eig.000": commented},
+        )
+        self.assertEqual(proc3.returncode, 0, proc3.stderr)
+        self.assertTrue(out3["eig2.000"].splitlines()[0].startswith("# lambda"))
+        vals3 = parse_float_tokens(data_lines(out3["eig2.000"])[0])
+        self.assertAlmostEqual(vals3[0], 3.83888725884306, delta=1.0e-6)
+
+        proc4, out4 = run_hypermodes(
+            f"""
+task = 4
+{BOLZA_PARAMS}
+N = 25
+nb1 = 16
+nr = 8
+nsig = 4
+rtol = 1.0e-12
+atol = 1.0e-12
+""",
+            extra_files={"eig": commented},
+        )
+        self.assertEqual(proc4.returncode, 0, proc4.stderr)
+        self.assertTrue(out4["error_estimates"].splitlines()[0].startswith("# lambda"))
+        self.assertEqual(len(data_lines(out4["error_estimates"])), 1)
+
+    def test_eigenvalue_file_fallback(self):
+        cfg_t4 = f"""
+task = 4
+{BOLZA_PARAMS}
+N = 25
+nb1 = 16
+nr = 8
+nsig = 4
+sig0 = 0.1
+rtol = 1.0e-12
+atol = 1.0e-12
+"""
+        proc_a, out_a = run_hypermodes(cfg_t4, extra_files={"eig.000": "3.83888725884306\n"})
+        self.assertEqual(proc_a.returncode, 0, proc_a.stderr)
+        self.assertIn("Using eigenvalue file: eig.000", proc_a.stdout)
+        self.assertEqual(len(data_lines(out_a["error_estimates"])), 1)
+
+        proc_b, out_b = run_hypermodes(
+            cfg_t4,
+            extra_files={"eig2.000": "3.83888725884306\n", "eig.000": "3.80\n"},
+        )
+        self.assertEqual(proc_b.returncode, 0, proc_b.stderr)
+        self.assertIn("Using eigenvalue file: eig2.000", proc_b.stdout)
+        vals_b = parse_float_tokens(data_lines(out_b["error_estimates"])[0])
+        self.assertAlmostEqual(vals_b[0], 3.83888725884306, delta=1.0e-12)
+
+        proc_c, out_c = run_hypermodes(
+            f"""
+task = 3
+{BOLZA_PARAMS}
+N = 25
+nb1 = 16
+nr = 8
+dlam1 = 0.002
+nbi = 7
+nsig = 4
+rtol = 1.0e-12
+atol = 1.0e-12
+""",
+            extra_files={"eig": "3.8385\n"},
+        )
+        self.assertEqual(proc_c.returncode, 0, proc_c.stderr)
+        self.assertIn("Using eigenvalue file: eig", proc_c.stdout)
+        vals_c = parse_float_tokens(data_lines(out_c["eig2.000"])[0])
+        self.assertAlmostEqual(vals_c[0], 3.83888725884306, delta=1.0e-7)
+
+    def test_task3_auto_bracket_expansion(self):
+        proc, outputs = run_hypermodes(
+            f"""
+task = 3
+{BOLZA_PARAMS}
+N = 35
+nb1 = 20
+nr = 10
+dlam1 = 0.002
+nbi = 12
+nsig = 4
+tans = .true.
+rtol = 1.0e-12
+atol = 1.0e-12
+""",
+            extra_files={"eig.000": "3.825\n"},
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertNotIn("Could not refine", proc.stdout)
+        vals = parse_float_tokens(data_lines(outputs["eig2.000"])[0])
+        self.assertAlmostEqual(vals[0], 3.83888725884306, delta=1.0e-9)
+        self.assertLess(vals[1], 1.0e-8)
+
+    def test_genus_scaled_default_dlam1_and_summary(self):
+        proc2, _ = run_hypermodes(
+            f"""
+task = 1
+{BOLZA_PARAMS}
+N = 25
+nb1 = 16
+nr = 8
+lam0 = 3.7
+lam1 = 4.0
+nsig = 4
+nbi = 7
+sig0 = 0.1
+bisec = .true.
+rtol = 1.0e-12
+atol = 1.0e-12
+"""
+        )
+        self.assertEqual(proc2.returncode, 0, proc2.stderr)
+        self.assertNotIn("&INPUT", proc2.stdout)
+        self.assertIn("hypermodes: task=1", proc2.stdout)
+        self.assertIn("Weyl check:", proc2.stdout)
+        self.assertIn("0.1000E-02", proc2.stdout)
+
+        proc4, out4 = run_hypermodes(
+            """
+task = 1
+genus = 4
+chart_mode = 2
+ell(1:9) = 6.367650371430214, 6.367650371430214, 6.367650371430214, 4.795655030616653, 4.795655030616653, 4.795655030616653, 4.795655030616653, 4.795655030616653, 4.795655030616653
+twist(1:9) = 0.0, 0.0, 0.0, 0.25, 0.25, 0.25, -0.25, -0.25, -0.25
+pants(:, 1) = 1, 4, 6
+pants(:, 2) = 1, 7, 9
+pants(:, 3) = 2, 5, 4
+pants(:, 4) = 2, 8, 7
+pants(:, 5) = 3, 6, 5
+pants(:, 6) = 3, 9, 8
+N = 20
+nb1 = 18
+nr = 8
+lam0 = 1.85
+lam1 = 1.98
+nsig = 8
+nbi = 7
+sig0 = 0.05
+bisec = .true.
+tans = .true.
+rtol = 1.0e-12
+atol = 1.0e-12
+"""
+        )
+        self.assertEqual(proc4.returncode, 0, proc4.stderr)
+        self.assertNotIn("&INPUT", proc4.stdout)
+        self.assertIn("hypermodes: task=1", proc4.stdout)
+        self.assertIn("Weyl check:", proc4.stdout)
+        sig_rows = [parse_float_tokens(ln)[0] for ln in data_lines(out4["sig.000"])]
+        self.assertGreater(len(sig_rows), 2)
+        self.assertLessEqual(sig_rows[1] - sig_rows[0], 0.05 / 3.0 + 1.0e-6)
 
 
 if __name__ == "__main__":

@@ -84,7 +84,7 @@ atol = 1.0e-12
             computed = [
                 parse_float_tokens(line)
                 for line in eig_file.read_text().splitlines()
-                if line.strip()
+                if line.strip() and not line.lstrip().startswith("#")
             ]
 
         self.assertEqual(

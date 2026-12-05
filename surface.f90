@@ -894,8 +894,6 @@ module surface
     !---------------------------------------------------------------!
     
     LL = MIN(ell1, ell2, ell3, 2*a, 2*b, 2*c, 2*acosh(1+rc**2))
-    write(*,*) 'Minimal distance between non-adjacient sides estimates as: '
-    write(*,*) LL
 
     !---------------------------------------------------------------!
     ! Get the points used in the calculation of the overlap matrix. !
@@ -2895,9 +2893,7 @@ subroutine tocomplex(x,y)
     sec_size(1) = n2
     nb = nb_tot
 
-    write(*,'(I8,A,I3,A,I3,A)') nb, ' boundary point-sides across ', K, ' charts (g = ', genus_, ')'
-    write(*,*) 'Minimal distance between non-adjacient sides estimates as: '
-    write(*,*) surf%LL
+    write(*,'(I8,A,I3,A,I3,A,G12.5)') nb, ' boundary point-sides across ', K, ' charts (g = ', genus_, '), LL = ', surf%LL
   end subroutine init_general
 
   logical function use_sparse_svd()

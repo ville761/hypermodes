@@ -83,9 +83,10 @@ class BolzaReferenceTests(unittest.TestCase):
 
         found = []
         for raw_line in eig_text.splitlines():
-            if not raw_line.strip():
+            stripped = raw_line.strip()
+            if not stripped or stripped.startswith("#"):
                 continue
-            vals = parse_float_tokens(raw_line)
+            vals = parse_float_tokens(stripped)
             found.append((vals[0], vals[1:]))
 
         self.assertEqual(

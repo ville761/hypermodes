@@ -79,7 +79,7 @@ nb1 = 20          ! Boundary GL points on shortest segment: keep nb1 > N/2 for l
 nr = 10           ! Interior GL radial points for collar L^2 normalization
 lam0 = 0.0        ! Search interval lower bound
 lam1 = 20.0       ! Search interval upper bound
-dlam1 = 0.001     ! Minimum step size (scale roughly as 1/(g-1) at higher genus)
+dlam1 = 0.001     ! Minimum step size (default: 0.001 for g=2, min(0.005, 0.05/(g-1)) for g>2)
 dlam2 = 0.2       ! Adaptive step factor: dlam = max(dlam1, sqrt(lam + 1) * sigma_1 * dlam2)
 ouf = 'sig'       ! Basename for singular value scan output (sig.000)
 ouf2 = 'eig'      ! Basename for task=1 output (eig.000), or exact filename for tasks 2..5
@@ -147,11 +147,12 @@ All tasks will generate files `hexagon.dat` and `domain.dat` which contain the d
 
 ### task=1
 
-Will need only the input file `input.dat` and produces the files `sig.000`. If bisection search is turned on it also produces the file `eig.000`.
+Will need only the input file `input.dat` and produces `sig.000` (with a `# lambda sigma_1 ...` header). If `bisec = .true.`, it also produces `eig.000` and prints a `Weyl check:` summary comparing the detected mode count against the leading Weyl estimate $(g - 1)(\lambda_1 - \lambda_0)$.
 
 The format of both is as follows:
 
 ```
+# lambda  sigma_1  sigma_2 ...
 lambda mu_1 , mu2, ... , mu_nsig
 ```
 
@@ -161,7 +162,7 @@ From the data in `eig.000` the eigenvalues and their multiplicities can be read 
 
 ### task=2
 
-Will read the input file `eig` (obtained from task1 for example by copying `cp eig.000 eig`).
+Reads the eigenvalue list from `ouf2` (`eig` by default, automatically falling back to `eig2.000` then `eig.000` if `eig` is absent; blank lines and `#` comments are skipped).
 
 And then it will produce the Fourier coefficients of the eigenvectors with respect to the basis used in the files `v.0001` .... These files will have the format:
 
@@ -171,19 +172,15 @@ m   value_1 values_2 ... value_k
 .      .      .          .
 ```
 
-where `value_k` is the m-th Fourier coefficient of the k-th eigenfunction with the eigenvalue in `eig`. All singular values below `sig0` will be interpreted as eigenfunctions so that should be made small enough for this task. It also automatically writes `ouf4` (`error_estimates` by default) from the same SVD/LOBPCG solve without repeating the eigensolve.
+where `value_k` is the m-th Fourier coefficient of the k-th eigenfunction with the eigenvalue in `eig`. All singular values below `sig0` will be interpreted as eigenfunctions so that should be made small enough for this task. It also automatically writes `ouf4` (`error_estimates` by default, with a `# lambda err_1 ...` header) from the same SVD/LOBPCG solve without repeating the eigensolve.
 
 ### task=3
 
-Will read the input file `eig.000`. It assumed that the eigenvalues given have an accuracy of order roughly `dlam1` from the input file.
-
-And will produce the file `eig2.000` after refining the eigenvalues in `eig`. This is used after increasing N to obtain higher accuracy after a rough search with small N and maybe lower precision in the radial ODE solver.
+Reads `eig.000` (falling back to `eig` if absent; `#` comments are skipped), assuming initial estimates are within roughly `dlam1` — or walks downhill automatically (`1.5x` step growth up to 8 steps) to bracket shifted minima when `N` increases — and writes refined eigenvalues to `eig2.000` (with a `#` header). This is used after increasing N to obtain higher accuracy after a rough search with small N and maybe lower precision in the radial ODE solver.
 
 ### task=4
 
-Will read the input file `eig` (obtained from task1 for example by copying `cp eig.000 eig`).
-
-And will produce the file `error_estimates` which will contain the error estimates of the eigenvalues obtained directly from the eigenvectors using the error estimate.
+Reads the eigenvalue list from `ouf2` (`eig` by default, with automatic fallback to `eig2.000` then `eig.000`), and produces `error_estimates` (with a `# lambda err_1 ...` header) containing a posteriori eigenvalue error bounds.
 
 Note for this to be reliable `nb1` and `nr` need to be chosen large enough (usually 4N is a good value).
 
