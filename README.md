@@ -94,6 +94,20 @@ atol = 1.0e-12    ! Absolute tolerance for radial ODE Taylor solver
 /
 ```
 
+### Specifying the Pants Decomposition (`pants`)
+
+A closed hyperbolic surface of genus $g \ge 2$ decomposes along $C = 3g - 3$ closed geodesic cuffs into $P = 2g - 2$ pairs of pants. In `&input`, the integer matrix `pants(1:3, 1:2g-2)` encodes this gluing graph one pair of pants per **column**:
+
+- **Namelist syntax:** Write either one column per pair of pants (`pants(:, 1) = c1, c2, c3`, `pants(:, 2) = ...`), or a flat column-major list `pants(1:3, 1:P) = p1_c1, p1_c2, p1_c3, p2_c1, p2_c2, p2_c3, ...`, where each entry is a cuff ID in `1..3g-3` indexing `ell(c)` and `twist(c)`.
+- **Topology rules** (validated at startup):
+  - Every cuff ID `1..3g-3` must appear **exactly twice** across `pants(1:3, 1:2g-2)`.
+  - Self-glued handles are valid: the same cuff ID may appear twice in a single column (for example `pants(:, 1) = 1, 2, 2` in the dumbbell example below).
+  - The resulting graph (vertices = pants, edges = cuffs) must be connected.
+- **Cyclic order & orientation:** The three cuff IDs `(c1, c2, c3)` in column `p` follow the **counterclockwise cyclic order** around the front right-angled hexagon of pants `p`:
+  - **Cyclic rotations** `(c1, c2, c3)`, `(c2, c3, c1)`, and `(c3, c1, c2)` define the same oriented pair of pants — `hypermodes` automatically rotates each column cyclically to place its axis (paired or longest) cuff in slot 1.
+  - **Non-cyclic swaps** (e.g. `(c1, c2, c3)` vs. `(c1, c3, c2)`) reverse the orientation of that pair of pants (swapping its front and back hexagons), which reverses twist orientation on its incident cuffs. For instance, the genus-2 theta graph sets `pants(:, 1) = 1, 3, 2` and `pants(:, 2) = 1, 2, 3` — opposite cyclic orders so that front-to-front gluing preserves orientation.
+- **Twist convention & chart pairing (`chart_mode = 2`):** Each cuff `c` is glued front-to-front via $s_1 + s_2 \equiv \ell_c / 2 - \tau_c \ell_c \pmod{\ell_c}$ (`twist(c) = 0` aligns orthogeodesic seams, `±0.5` is a half-twist, and `±1` is a full twist). Under `chart_mode = 2`, distinct pants sharing non-self-glued cuffs are automatically paired greedily along the longest available cuffs into cylinder charts with no manual slot reordering required.
+
 ### Sample Input Files & Higher-Genus Examples
 
 Ready-to-run sample inputs are provided in `test/` (pass directly as `./hypermodes test/<file>` from an output directory, or copy to `input.dat`):
