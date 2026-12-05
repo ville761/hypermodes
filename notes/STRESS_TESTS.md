@@ -10,7 +10,7 @@ This document describes five challenging benchmark/stress-test cases designed to
 | --- | --- | :---: | --- | --- |
 | **1** | Thin-collar separating pinch | 3 | Spectral collapse ($\lambda \to 0$), ill-conditioned Hankel/Fourier basis | [pinched_g3_input.dat](file:///Users/ville.uski/devel/hypermodes/test/pinched_g3_input.dat) |
 | **2** | 16-sheeted abelian Bolza cover | 17 | High-genus scaling ($32$ pants, $48$ cuffs, $16$ paired charts), `svd_mode = 2` | [bolza_cover_g17_input.dat](file:///Users/ville.uski/devel/hypermodes/test/bolza_cover_g17_input.dat) |
-| **3** | 3-sheeted cyclic Klein quartic cover (plus Macbeath note) | 7 | High-multiplicity degeneracy clustering (`nsig = 12`, $8$-fold lifted $\lambda_1$) | [klein_cover_g7_input.dat](file:///Users/ville.uski/devel/hypermodes/test/klein_cover_g7_input.dat) |
+| **3** | Genus-7 high-symmetry benchmarks (3-sheeted Klein cover & Macbeath Hurwitz surface) | 7 | High-multiplicity irrep clustering (`nsig = 12..18`, $7$/$8$/$9$-fold modes) | [klein_cover_g7_input.dat](file:///Users/ville.uski/devel/hypermodes/test/klein_cover_g7_input.dat), [macbeath_g7_input.dat](file:///Users/ville.uski/devel/hypermodes/test/macbeath_g7_input.dat) |
 | **4** | High-energy asymmetric $K_4$ scan | 3 | Deep Weyl scan ($\lambda \in [0, 200]$, ~$398$ modes predicted by Weyl's law), `N = 70` | [chaos_g3_input.dat](file:///Users/ville.uski/devel/hypermodes/test/chaos_g3_input.dat) |
 | **5** | Deep Sunada isospectrality check on Buser's $\mathrm{PSL}(2,7)$ pair | 8 | Deep sparse comparison ($\lambda \in [0, 10]$, $N = 36$, ~$70$ modes predicted) | [buser_g8_deep_s1_input.dat](file:///Users/ville.uski/devel/hypermodes/test/buser_g8_deep_s1_input.dat), [buser_g8_deep_s2_input.dat](file:///Users/ville.uski/devel/hypermodes/test/buser_g8_deep_s2_input.dat) |
 
@@ -86,7 +86,7 @@ $$\frac{\lambda_1}{\ell_p} \longrightarrow \frac{1}{2\pi^2} \approx 0.050661, \q
 | `1` | `2.665156051085` | `4` | `2.86e-07, 2.86e-07, 3.40e-07, 3.40e-07` | `3.14e-03` | Cover mode ($4$-fold) |
 | `2` | `2.677932901678` | `8` | `5.80e-08 .. 4.91e-07` (`8` modes) | `4.87e-03` | Lifted Klein quartic $\lambda_1$ ($8$-fold) |
 
-- **Note on Macbeath's $g = 7$ Hurwitz Surface:** An even more symmetric genus-7 target is Macbeath's Hurwitz surface ($|\operatorname{Aut}| = 504$, symmetry irreps of dimensions $7, 8, 9$). Its explicit Fenchel–Nielsen parameters are not yet tabulated in the repository, so `klein_cover_g7_input.dat` serves as the ready-to-run genus-7 degeneracy benchmark here.
+- **Macbeath's $g = 7$ Hurwitz Surface ([macbeath_g7_input.dat](file:///Users/ville.uski/devel/hypermodes/test/macbeath_g7_input.dat)):** Derived an exact all-systole 18-cuff pants decomposition from $\Delta^+(2,3,7) \twoheadrightarrow \operatorname{PSL}(2,8)$ (`ell(1:18) = 5.7962988907103448`, `9` untwisted cuffs, `9` cuffs twisted by `-0.1455795366523525`, `chart_mode = 2`, `svd_mode = 1`, `N = 32`, `nsig = 18`). Full `[0.0, 20.0]` scan completed in **`237.99 s`** (`rc = 0`, `1294` scan rows), followed by `N = 40` (`110.06 s`) and `N = 46` (`154.66 s`) refinements recovering all **`15` distinct eigenvalues (`121` total modes)** below $\lambda = 20$ — every cluster exhibiting pure $\operatorname{PSL}(2,8)$ irrep multiplicities `7`, `8`, or `9` (starting with $\lambda_1 = 1.240109530048$, mult `7`, `gap = 4.37e+08`). Complete table and $\det'(\Delta) \approx 359.58$ estimate are recorded in [MACBEATH_SPECTRUM.md](file:///Users/ville.uski/devel/hypermodes/notes/MACBEATH_SPECTRUM.md).
 
 ---
 
