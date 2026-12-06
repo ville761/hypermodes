@@ -133,6 +133,65 @@ def format_cli_preview(cmd: list[str], env_overrides: dict[str, str] | None = No
     return " ".join(parts)
 
 
+def build_spectral_det_command(
+    python_exe: Path | str,
+    script_path: Path | str,
+    eig_file: Path | str,
+    genus: int,
+    fmt: str = "eig",
+    sig_tol: float = 1.0e-3,
+    gap_min: float = 20.0,
+    t0: float | None = None,
+    t0_min: float = 0.05,
+    t0_max: float = 0.45,
+    sweep: bool = True,
+    tail_correct: bool = True,
+    systole: float | None = None,
+) -> list[str]:
+    """Build a safe argv list for scripts/spectral_determinant.py without shell concatenation."""
+    g = int(genus)
+    if g < 2 or g > 20:
+        raise ValueError(f"genus must be between 2 and 20 (got {g}).")
+    if fmt not in ("eig", "pairs"):
+        raise ValueError(f"format must be 'eig' or 'pairs' (got {fmt!r}).")
+
+    def _pos_float(val: float, name: str) -> float:
+        f = float(val)
+        if not math.isfinite(f) or f <= 0.0:
+            raise ValueError(f"{name} must be a finite positive number (got {val!r}).")
+        return f
+
+    sig_t = _pos_float(sig_tol, "sig_tol")
+    gap_m = _pos_float(gap_min, "gap_min")
+    t_lo = _pos_float(t0_min, "t0_min")
+    t_hi = _pos_float(t0_max, "t0_max")
+    if t_hi <= t_lo:
+        raise ValueError(f"t0_max ({t_hi}) must be > t0_min ({t_lo}).")
+
+    cmd: list[str] = [
+        _check_safe_token(str(python_exe), "python_exe"),
+        _check_safe_token(str(script_path), "script_path"),
+        _check_safe_token(str(eig_file), "eig_file"),
+        "--genus", str(g),
+        "--format", fmt,
+        "--sig-tol", f"{sig_t:.12g}",
+        "--gap-min", f"{gap_m:.12g}",
+        "--t0-min", f"{t_lo:.12g}",
+        "--t0-max", f"{t_hi:.12g}",
+    ]
+    if t0 is not None and str(t0).strip() != "":
+        t_val = _pos_float(float(t0), "t0")
+        cmd.extend(["--t0", f"{t_val:.12g}"])
+    if sweep:
+        cmd.append("--sweep")
+    if tail_correct:
+        cmd.append("--tail-correct")
+    if systole is not None and str(systole).strip() != "":
+        sys_val = _pos_float(float(systole), "systole")
+        cmd.extend(["--systole", f"{sys_val:.12g}"])
+    return cmd
+
+
 class RunJob:
     """Represents a single asynchronous, cancellable hypermodes process execution."""
 

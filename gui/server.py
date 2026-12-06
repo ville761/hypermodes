@@ -4,10 +4,15 @@
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
+import math
 import mimetypes
 import os
 import queue
+import re
+import subprocess
+import sys
 import threading
 import urllib.parse
 import uuid
@@ -31,15 +36,104 @@ from parsers import (
     parse_psi_file,
     parse_sigma_file,
 )
-from runner import JobManager, build_cli_command, build_process_env, format_cli_preview
+from runner import (
+    JobManager,
+    build_cli_command,
+    build_process_env,
+    build_spectral_det_command,
+    format_cli_preview,
+)
 
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 EXAMPLES_DIR = REPO_ROOT / "examples"
+SCRIPTS_DIR = REPO_ROOT / "scripts"
+SPECTRAL_DET_SCRIPT = SCRIPTS_DIR / "spectral_determinant.py"
 RUNS_DIR = REPO_ROOT / ".gui_runs"
 
 JOB_MANAGER = JobManager(RUNS_DIR)
+
+_SPECTRAL_DET_MOD: Any = None
+
+
+def _load_spectral_det_module() -> Any:
+    global _SPECTRAL_DET_MOD
+    if _SPECTRAL_DET_MOD is None and SPECTRAL_DET_SCRIPT.is_file():
+        spec = importlib.util.spec_from_file_location("spectral_determinant", SPECTRAL_DET_SCRIPT)
+        if spec and spec.loader:
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            _SPECTRAL_DET_MOD = mod
+    return _SPECTRAL_DET_MOD
+
+
+def list_reference_spectra() -> list[dict[str, Any]]:
+    """List *_eigen.dat reference spectral files in examples/."""
+    if not EXAMPLES_DIR.is_dir():
+        return []
+    genus_hints = {"bolza": 2, "klein": 3, "bring": 4}
+    systole_hints = {"bolza": 3.05714184, "klein": 3.93594625, "bring": 4.79565503}
+    items: list[dict[str, Any]] = []
+    for p in sorted(EXAMPLES_DIR.glob("*_eigen.dat")):
+        low = p.name.lower()
+        genus = 2
+        systole = None
+        for key, g_val in genus_hints.items():
+            if key in low:
+                genus = g_val
+                systole = systole_hints.get(key)
+                break
+        items.append({
+            "name": p.name,
+            "genus": genus,
+            "systole": systole,
+            "format": "pairs",
+        })
+    return items
+
+
+def _parse_spectral_det_stdout(stdout_text: str) -> dict[str, Any]:
+    """Extract structured summary metrics from spectral_determinant.py stdout."""
+    out: dict[str, Any] = {}
+    m_load = re.search(
+        r"Loaded\s+(\d+)\s+distinct eigenvalues\s+\((\d+)\s+modes\).*lam in \[([0-9eE.+-]+),\s*([0-9eE.+-]+)\]",
+        stdout_text,
+    )
+    if m_load:
+        out["n_distinct"] = int(m_load.group(1))
+        out["n_total"] = int(m_load.group(2))
+        out["lam_min"] = float(m_load.group(3))
+        out["lam_max"] = float(m_load.group(4))
+
+    m_t0_star = re.search(r"t0\*\s*=\s*([0-9eE.+-]+)\s*\(\|d log det / dt0\|\s*=\s*([0-9eE.+-]+)\)", stdout_text)
+    if m_t0_star:
+        out["t0"] = float(m_t0_star.group(1))
+        out["slope"] = float(m_t0_star.group(2))
+    else:
+        m_t0_exp = re.search(r"Evaluation at explicit t0\s*=\s*([0-9eE.+-]+)", stdout_text)
+        if m_t0_exp:
+            out["t0"] = float(m_t0_exp.group(1))
+            out["slope"] = None
+
+    m_ld = re.search(r"log det'\(Delta\)\s*=\s*([0-9eE.+-]+)", stdout_text)
+    if m_ld:
+        out["log_det"] = float(m_ld.group(1))
+
+    m_det = re.search(r"^\s*det'\(Delta\)\s*=\s*([0-9eE.+-]+)", stdout_text, flags=re.MULTILINE)
+    if m_det:
+        out["det"] = float(m_det.group(1))
+
+    m_tail = re.search(r"weyl_tail\s*=\s*([0-9eE.+-]+)\s*\(exp\(-lam_max\*t0\*?\)\s*=\s*([0-9eE.+-]+)\)", stdout_text)
+    if m_tail:
+        out["weyl_tail"] = float(m_tail.group(1))
+        out["exp_lam_t0"] = float(m_tail.group(2))
+
+    m_sys = re.search(r"systole scale\s*=\s*([0-9eE.+-]+)", stdout_text)
+    if m_sys:
+        out["systole_scale"] = float(m_sys.group(1))
+
+    return out
 
 
 def find_hypermodes_binary() -> Path | None:
@@ -280,6 +374,8 @@ class HypermodesHandler(BaseHTTPRequestHandler):
                 "repo_root": str(REPO_ROOT),
                 "cpu_count": os.cpu_count() or 1,
                 "examples": list_examples(),
+                "reference_spectra": list_reference_spectra(),
+                "spectral_det_available": SPECTRAL_DET_SCRIPT.is_file(),
                 "recent_runs": JOB_MANAGER.list_runs(limit=15),
             })
             return
@@ -662,6 +758,217 @@ class HypermodesHandler(BaseHTTPRequestHandler):
             payload["warnings"] = list(job.warnings)
             payload["cli_preview"] = job.cli_preview
             self._send_json(payload)
+            return
+
+        if path == "/api/spectral-determinant":
+            if not SPECTRAL_DET_SCRIPT.is_file():
+                self._send_json(
+                    {"error": "scripts/spectral_determinant.py not found."},
+                    status=HTTPStatus.NOT_FOUND,
+                )
+                return
+
+            try:
+                genus = int(body.get("genus", 2))
+                source = str(body.get("source", "run")).strip()
+                sig_tol = float(body.get("sig_tol", 1.0e-3))
+                gap_min = float(body.get("gap_min", 20.0))
+                t0_raw = body.get("t0")
+                t0_val = float(t0_raw) if t0_raw is not None and str(t0_raw).strip() != "" else None
+                t0_min = float(body.get("t0_min", 0.05))
+                t0_max = float(body.get("t0_max", 0.45))
+                tail_correct = bool(body.get("tail_correct", True))
+                sys_raw = body.get("systole")
+                systole = float(sys_raw) if sys_raw is not None and str(sys_raw).strip() != "" else None
+            except (TypeError, ValueError) as exc:
+                self._send_json({"error": f"Invalid parameter: {exc}"}, status=HTTPStatus.BAD_REQUEST)
+                return
+
+            eig_path: Path | None = None
+            display_eig: str = ""
+            fmt = "eig"
+            temp_dir: Path | None = None
+
+            if source.startswith("reference:"):
+                ref_name = source.split(":", 1)[1].strip()
+                cand = (EXAMPLES_DIR / ref_name).resolve()
+                if not ref_name or cand.parent != EXAMPLES_DIR.resolve() or not cand.is_file():
+                    self._send_json({"error": f"Reference spectrum not found: {ref_name}"}, status=HTTPStatus.NOT_FOUND)
+                    return
+                eig_path = cand
+                display_eig = f"examples/{ref_name}"
+                fmt = "pairs"
+            elif source == "table":
+                rows = body.get("eigenvalues") or []
+                pairs_lines = []
+                for r in rows:
+                    try:
+                        lam_v = float(r.get("lambda", 0.0))
+                        mult_v = int(r.get("mult") or 1)
+                        if lam_v > 0.0 and mult_v > 0:
+                            pairs_lines.append(f"{lam_v:.15g} {mult_v}")
+                    except (TypeError, ValueError):
+                        continue
+                if not pairs_lines:
+                    self._send_json(
+                        {"error": "No positive eigenvalues in current table. Run the solver or pick a reference spectrum."},
+                        status=HTTPStatus.BAD_REQUEST,
+                    )
+                    return
+                temp_dir = RUNS_DIR / "_spectral_det" / uuid.uuid4().hex[:8]
+                temp_dir.mkdir(parents=True, exist_ok=True)
+                eig_path = temp_dir / "eigenvalues_pairs.dat"
+                eig_path.write_text("# lambda multiplicity\n" + "\n".join(pairs_lines) + "\n", encoding="utf-8")
+                display_eig = "eigenvalues_pairs.dat"
+                fmt = "pairs"
+            else:
+                # Active run or loaded directory
+                run_id = body.get("run_id")
+                work_dir_str = body.get("work_dir")
+                base_dir: Path | None = None
+                cfg_run: dict[str, Any] = {}
+                if run_id:
+                    job = JOB_MANAGER.get(str(run_id))
+                    if job and job.work_dir.is_dir():
+                        base_dir = job.work_dir
+                        cfg_run = job.config
+                if base_dir is None and work_dir_str:
+                    cand_dir = Path(str(work_dir_str)).expanduser().resolve()
+                    if cand_dir.is_dir():
+                        base_dir = cand_dir
+                if base_dir is None:
+                    self._send_json(
+                        {"error": "No active run or directory loaded. Run the solver, load a directory, or choose a reference spectrum."},
+                        status=HTTPStatus.BAD_REQUEST,
+                    )
+                    return
+                ouf2 = str(cfg_run.get("ouf2") or "eig").strip() or "eig"
+                ouf3 = str(cfg_run.get("ouf3") or "eig2").strip() or "eig2"
+                for fname in (f"{ouf3}.000", f"{ouf2}.000", ouf2, "eig2.000", "eig.000"):
+                    cand = base_dir / fname
+                    if cand.is_file() and cand.stat().st_size > 0:
+                        # Check it has at least one non-comment data line
+                        has_data = any(
+                            ln.strip() and not ln.lstrip().startswith("#")
+                            for ln in cand.read_text(encoding="utf-8", errors="replace").splitlines()
+                        )
+                        if has_data:
+                            eig_path = cand
+                            display_eig = fname
+                            fmt = "eig"
+                            break
+                if eig_path is None:
+                    self._send_json(
+                        {"error": f"No non-empty eig2.000 / eig.000 file found in {base_dir}."},
+                        status=HTTPStatus.NOT_FOUND,
+                    )
+                    return
+
+            try:
+                cmd = build_spectral_det_command(
+                    python_exe=sys.executable,
+                    script_path=SPECTRAL_DET_SCRIPT,
+                    eig_file=eig_path,
+                    genus=genus,
+                    fmt=fmt,
+                    sig_tol=sig_tol,
+                    gap_min=gap_min,
+                    t0=t0_val,
+                    t0_min=t0_min,
+                    t0_max=t0_max,
+                    sweep=True,
+                    tail_correct=tail_correct,
+                    systole=systole,
+                )
+                display_cmd = build_spectral_det_command(
+                    python_exe="python3",
+                    script_path="scripts/spectral_determinant.py",
+                    eig_file=display_eig,
+                    genus=genus,
+                    fmt=fmt,
+                    sig_tol=sig_tol,
+                    gap_min=gap_min,
+                    t0=t0_val,
+                    t0_min=t0_min,
+                    t0_max=t0_max,
+                    sweep=True,
+                    tail_correct=tail_correct,
+                    systole=systole,
+                )
+                cli_preview = format_cli_preview(display_cmd)
+            except ValueError as exc:
+                self._send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
+                return
+
+            proc = subprocess.run(
+                cmd,
+                cwd=str(REPO_ROOT),
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            if proc.returncode != 0:
+                self._send_json(
+                    {
+                        "error": proc.stderr.strip() or proc.stdout.strip() or f"spectral_determinant.py exited with {proc.returncode}",
+                        "stdout": proc.stdout,
+                        "stderr": proc.stderr,
+                        "cli_preview": cli_preview,
+                    },
+                    status=HTTPStatus.BAD_REQUEST,
+                )
+                return
+
+            summary = _parse_spectral_det_stdout(proc.stdout)
+
+            # Build smooth plateau curve using spectral_determinant.py functions directly
+            curve: list[dict[str, Any]] = []
+            sd_mod = _load_spectral_det_module()
+            if sd_mod is not None:
+                try:
+                    if fmt == "eig":
+                        eigs_mults, _ = sd_mod.load_hypermodes_eig(eig_path, sig_tol=sig_tol, gap_min=gap_min)
+                    else:
+                        eigs_mults = sd_mod.load_pairs_file(eig_path)
+                    if eigs_mults:
+                        eigs_mults.sort(key=lambda pair: pair[0])
+                        lam_max_val = eigs_mults[-1][0]
+                        n_pts = 61
+                        for idx_p in range(n_pts):
+                            t_cur = t0_min + (t0_max - t0_min) * idx_p / (n_pts - 1)
+                            ld_raw = sd_mod.log_det_prime(eigs_mults, genus, t_cur)
+                            w_tail = sd_mod.weyl_tail(lam_max_val, genus, t_cur)
+                            ld_corr = ld_raw - w_tail
+                            pt: dict[str, Any] = {
+                                "t0": t_cur,
+                                "log_det_raw": ld_raw,
+                                "det_raw": math.exp(ld_raw) if ld_raw < 700 else None,
+                                "log_det_corr": ld_corr,
+                                "det_corr": math.exp(ld_corr) if ld_corr < 700 else None,
+                                "weyl_tail": w_tail,
+                                "exp_lam_t0": math.exp(-lam_max_val * t_cur) if lam_max_val * t_cur < 700 else 0.0,
+                            }
+                            if systole is not None:
+                                arg_s = -(systole ** 2) / (4.0 * t_cur)
+                                pt["systole_scale"] = math.exp(arg_s) if arg_s > -700 else 0.0
+                            curve.append(pt)
+                except Exception:
+                    pass
+
+            warnings = [ln.strip() for ln in proc.stderr.splitlines() if ln.strip()]
+            self._send_json({
+                "ok": True,
+                "source": display_eig,
+                "format": fmt,
+                "genus": genus,
+                "tail_correct": tail_correct,
+                "cli_preview": cli_preview,
+                "summary": summary,
+                "curve": curve,
+                "stdout": proc.stdout,
+                "stderr": proc.stderr,
+                "warnings": warnings,
+            })
             return
 
         if path == "/api/load-directory":

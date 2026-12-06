@@ -28,6 +28,7 @@ from runner import (  # noqa: E402
     JobManager,
     build_cli_command,
     build_process_env,
+    build_spectral_det_command,
     format_cli_preview,
 )
 from server import HypermodesHandler, collect_results, find_hypermodes_binary, list_examples  # noqa: E402
@@ -134,6 +135,32 @@ class TestCliRunner(unittest.TestCase):
             build_cli_command("./hypermodes", "input.dat", overrides={"rc": float("nan")})
         with self.assertRaises(ValueError):
             build_process_env(omp_threads=0)
+
+    def test_build_spectral_det_command_validation(self):
+        cmd = build_spectral_det_command(
+            "python3",
+            "scripts/spectral_determinant.py",
+            "eig.000",
+            genus=3,
+            fmt="eig",
+            t0_min=0.08,
+            t0_max=0.35,
+            sweep=True,
+            tail_correct=True,
+            systole=3.9359,
+        )
+        self.assertIn("--genus", cmd)
+        self.assertIn("3", cmd)
+        self.assertIn("--sweep", cmd)
+        self.assertIn("--tail-correct", cmd)
+        self.assertIn("--systole", cmd)
+
+        with self.assertRaises(ValueError):
+            build_spectral_det_command("python3", "s.py", "eig.000", genus=1)
+        with self.assertRaises(ValueError):
+            build_spectral_det_command("python3", "s.py", "eig.000", genus=2, fmt="bad")
+        with self.assertRaises(ValueError):
+            build_spectral_det_command("python3", "s.py", "eig.000", genus=2, t0_min=0.4, t0_max=0.1)
 
     def test_job_manager_exit_code_stderr_and_cancellation(self):
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -361,6 +388,49 @@ class TestGuiBackendAndHttp(unittest.TestCase):
         self.assertEqual(code, 200)
         prev = json.loads(raw.decode("utf-8"))
         self.assertEqual(len(prev["surface_model"]["connected_domain"]), 4)
+
+        # Spectral determinant endpoint on Bolza reference spectrum (exact benchmark ~ 4.72273)
+        code, _, raw = dispatch(
+            "POST",
+            "/api/spectral-determinant",
+            {
+                "source": "reference:bolza_eigen.dat",
+                "genus": 2,
+                "t0_min": 0.08,
+                "t0_max": 0.30,
+                "tail_correct": True,
+                "systole": 3.057142,
+            },
+        )
+        self.assertEqual(code, 200, raw.decode("utf-8", errors="replace"))
+        sd = json.loads(raw.decode("utf-8"))
+        self.assertTrue(sd["ok"])
+        self.assertAlmostEqual(sd["summary"]["det"], 4.72273, delta=2e-2)
+        self.assertEqual(len(sd["curve"]), 61)
+        self.assertIn("spectral_determinant.py", sd["cli_preview"])
+
+        # Spectral determinant endpoint on inline table pairs
+        code, _, raw = dispatch(
+            "POST",
+            "/api/spectral-determinant",
+            {
+                "source": "table",
+                "genus": 2,
+                "eigenvalues": [
+                    {"lambda": 3.838887, "mult": 3},
+                    {"lambda": 5.353601, "mult": 4},
+                    {"lambda": 8.249555, "mult": 2},
+                ],
+                "t0_min": 0.1,
+                "t0_max": 0.4,
+                "tail_correct": True,
+            },
+        )
+        self.assertEqual(code, 200, raw.decode("utf-8", errors="replace"))
+        sd_tbl = json.loads(raw.decode("utf-8"))
+        self.assertTrue(sd_tbl["ok"])
+        self.assertEqual(sd_tbl["summary"]["n_distinct"], 3)
+        self.assertEqual(sd_tbl["summary"]["n_total"], 9)
 
 
 if __name__ == "__main__":

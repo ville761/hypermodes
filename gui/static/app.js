@@ -28,6 +28,8 @@ const state = {
   psiView: { scale: 1, ox: 0, oy: 0, dragging: false, lx: 0, ly: 0 },
   hoverHighlight: null, // { type: "cuff"|"pants", id: number }
   browsePath: "",
+  referenceSpectra: [],
+  detResult: null,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -100,6 +102,8 @@ async function init() {
       pill.classList.add("err");
     }
     state.browsePath = status.repo_root || "";
+    state.referenceSpectra = status.reference_spectra || [];
+    populateReferenceSpectraSelect();
 
     const sel = $("exampleSelect");
     for (const ex of status.examples || []) {
@@ -212,6 +216,7 @@ function redrawActiveVisuals() {
   drawTopologyGraph();
   drawDomain();
   drawSigPlot();
+  drawDetPlot();
   drawPsi(false);
 }
 
@@ -222,6 +227,7 @@ function switchMainTab(name) {
   const map = {
     surface: "tabSurface",
     spectrum: "tabSpectrum",
+    determinant: "tabDeterminant",
     eigenfunction: "tabEigenfunction",
     console: "tabConsole",
   };
@@ -234,6 +240,9 @@ function switchMainTab(name) {
       drawDomain();
     } else if (name === "spectrum") {
       drawSigPlot();
+    } else if (name === "determinant") {
+      syncDetDefaultsFromSurface();
+      drawDetPlot();
     } else if (name === "eigenfunction") {
       drawPsi(false);
     }
@@ -378,10 +387,43 @@ function setupControls() {
   $("btnExportDomainPng").addEventListener("click", () => exportCanvasPng("domainCanvas", "fundamental_domain.png"));
 
   // Spectrum Controls
+  $("btnJumpDeterminant").addEventListener("click", () => {
+    $("detSourceSelect").value = state.activeWorkDir ? "run" : "table";
+    syncDetDefaultsFromSurface();
+    switchMainTab("determinant");
+    calculateSpectralDeterminant();
+  });
   $("btnExportCsv").addEventListener("click", exportEigenvaluesCsv);
   $("btnExportSigPng").addEventListener("click", () => exportCanvasPng("sigCanvas", "sigma_scan.png"));
   $("sigCanvas").addEventListener("mousemove", onSigHover);
   $("sigCanvas").addEventListener("click", onSigClick);
+
+  // Spectral Determinant Controls
+  $("detSourceSelect").addEventListener("change", onDetSourceChange);
+  $("btnUseMinCuff").addEventListener("click", () => {
+    const minL = state.surfaceModel?.min_cuff;
+    if (minL != null && Number.isFinite(minL)) {
+      $("detSystole").value = minL.toFixed(6);
+      updateDetCliPreview();
+    } else {
+      showToast("No valid surface model loaded.", "warn");
+    }
+  });
+  [
+    "detGenus", "detT0Min", "detT0Max", "detT0", "detSigTol",
+    "detGapMin", "detSystole", "detTailCorrect",
+  ].forEach((id) => {
+    $(id).addEventListener("change", updateDetCliPreview);
+  });
+  $("btnCalcDet").addEventListener("click", calculateSpectralDeterminant);
+  $("btnCopyDetCli").addEventListener("click", () => {
+    const txt = $("detCliPreview").textContent;
+    if (navigator.clipboard) {
+      navigator.clipboard.writeText(txt).then(() => showToast("Spectral determinant command copied!", "ok"));
+    }
+  });
+  $("btnExportDetPng").addEventListener("click", () => exportCanvasPng("detCanvas", "spectral_determinant.png"));
+  $("detCanvas").addEventListener("mousemove", onDetHover);
 
   // Eigenfunction Plotter Controls
   $("btnPlotPsiLambda").addEventListener("click", () => {
@@ -1620,6 +1662,302 @@ function exportCanvasPng(canvasId, filename) {
   a.href = canvas.toDataURL("image/png");
   a.download = filename;
   a.click();
+}
+
+/* ---------------- Spectral Determinant (scripts/spectral_determinant.py) ---------------- */
+
+function populateReferenceSpectraSelect() {
+  const sel = $("detSourceSelect");
+  if (!sel) return;
+  // Remove previously appended reference options
+  Array.from(sel.querySelectorAll("option[data-ref]")).forEach((o) => o.remove());
+  for (const ref of state.referenceSpectra || []) {
+    const opt = document.createElement("option");
+    opt.value = `reference:${ref.name}`;
+    opt.dataset.ref = "1";
+    opt.textContent = `Reference: ${ref.name} (g=${ref.genus}, pairs)`;
+    sel.appendChild(opt);
+  }
+  updateDetCliPreview();
+}
+
+function syncDetDefaultsFromSurface() {
+  const src = $("detSourceSelect").value;
+  if (!src.startsWith("reference:") && state.config?.genus) {
+    $("detGenus").value = state.config.genus;
+    if (!$("detSystole").value.trim() && state.surfaceModel?.min_cuff) {
+      $("detSystole").value = state.surfaceModel.min_cuff.toFixed(6);
+    }
+  }
+  updateDetCliPreview();
+}
+
+function onDetSourceChange() {
+  const src = $("detSourceSelect").value;
+  if (src.startsWith("reference:")) {
+    const name = src.slice("reference:".length);
+    const ref = (state.referenceSpectra || []).find((r) => r.name === name);
+    if (ref) {
+      $("detGenus").value = ref.genus;
+      $("detSystole").value = ref.systole != null ? ref.systole.toFixed(6) : "";
+    }
+  } else {
+    syncDetDefaultsFromSurface();
+  }
+  updateDetCliPreview();
+}
+
+function updateDetCliPreview() {
+  const src = $("detSourceSelect").value;
+  const g = parseIntOrNull($("detGenus").value) ?? 2;
+  const t0Min = parseFloatOrNull($("detT0Min").value) ?? 0.05;
+  const t0Max = parseFloatOrNull($("detT0Max").value) ?? 0.45;
+  const t0 = parseFloatOrNull($("detT0").value);
+  const sigTol = parseFloatOrNull($("detSigTol").value) ?? 1e-3;
+  const gapMin = parseFloatOrNull($("detGapMin").value) ?? 20;
+  const systole = parseFloatOrNull($("detSystole").value);
+  const tailCorrect = $("detTailCorrect").checked;
+
+  let fileArg = "eig.000";
+  let fmt = "eig";
+  if (src.startsWith("reference:")) {
+    fileArg = `examples/${src.slice("reference:".length)}`;
+    fmt = "pairs";
+  } else if (src === "table") {
+    fileArg = "eigenvalues_pairs.dat";
+    fmt = "pairs";
+  }
+
+  const parts = [
+    "python3", "scripts/spectral_determinant.py", fileArg,
+    "--genus", String(g),
+    "--format", fmt,
+    "--sig-tol", String(sigTol),
+    "--gap-min", String(gapMin),
+    "--t0-min", String(t0Min),
+    "--t0-max", String(t0Max),
+  ];
+  if (t0 !== null) parts.push("--t0", String(t0));
+  parts.push("--sweep");
+  if (tailCorrect) parts.push("--tail-correct");
+  if (systole !== null) parts.push("--systole", String(systole));
+  $("detCliPreview").textContent = parts.join(" ");
+}
+
+async function calculateSpectralDeterminant() {
+  const src = $("detSourceSelect").value;
+  const payload = {
+    source: src,
+    genus: parseIntOrNull($("detGenus").value) ?? (state.config?.genus ?? 2),
+    t0_min: parseFloatOrNull($("detT0Min").value) ?? 0.05,
+    t0_max: parseFloatOrNull($("detT0Max").value) ?? 0.45,
+    t0: parseFloatOrNull($("detT0").value),
+    sig_tol: parseFloatOrNull($("detSigTol").value) ?? 1e-3,
+    gap_min: parseFloatOrNull($("detGapMin").value) ?? 20,
+    systole: parseFloatOrNull($("detSystole").value),
+    tail_correct: $("detTailCorrect").checked,
+    run_id: state.activeRunId,
+    work_dir: state.activeWorkDir,
+    eigenvalues: state.results.eigenvalues || [],
+  };
+
+  $("btnCalcDet").disabled = true;
+  $("detOutputMeta").textContent = "Running scripts/spectral_determinant.py...";
+
+  try {
+    const res = await apiPost("/api/spectral-determinant", payload);
+    state.detResult = res;
+    $("detCliPreview").textContent = res.cli_preview;
+    $("detOutputLog").textContent = (res.stdout || "") + (res.stderr ? `\n--- stderr ---\n${res.stderr}` : "");
+    const s = res.summary || {};
+    $("detOutputMeta").textContent = `${res.source} · ${s.n_distinct ?? "?"} eigenvalues (${s.n_total ?? "?"} modes) · λ ∈ [${s.lam_min != null ? s.lam_min.toFixed(3) : "?"}, ${s.lam_max != null ? s.lam_max.toFixed(3) : "?"}]`;
+
+    $("detStatVal").textContent = s.det != null ? s.det.toFixed(10) : "—";
+    $("detStatLog").textContent = s.log_det != null ? s.log_det.toFixed(10) : "—";
+    $("detStatT0").textContent = s.t0 != null
+      ? (s.slope != null ? `${s.t0.toFixed(5)} (${s.slope.toExponential(1)})` : `${s.t0.toFixed(5)} (fixed)`)
+      : "—";
+    const tailStr = s.weyl_tail != null ? s.weyl_tail.toExponential(2) : "—";
+    const sysStr = s.systole_scale != null ? ` / ${s.systole_scale.toExponential(2)}` : "";
+    $("detStatTail").textContent = `${tailStr}${sysStr}`;
+
+    const warnEl = $("detWarningsBanner");
+    if (res.warnings && res.warnings.length > 0) {
+      warnEl.classList.remove("hidden");
+      warnEl.innerHTML = `<strong>Warnings (${res.warnings.length}):</strong> ` +
+        res.warnings.slice(0, 3).map(escapeHtml).join(" · ");
+    } else {
+      warnEl.classList.add("hidden");
+      warnEl.textContent = "";
+    }
+
+    drawDetPlot();
+    showToast(`det'(Δ) ≈ ${s.det != null ? s.det.toFixed(6) : "computed"}`, "ok");
+  } catch (err) {
+    $("detOutputMeta").textContent = `Error: ${err.message}`;
+    showToast(`Spectral determinant failed: ${err.message}`, "err", 5500);
+  } finally {
+    $("btnCalcDet").disabled = false;
+  }
+}
+
+function drawDetPlot() {
+  const canvas = $("detCanvas");
+  if (!canvas) return;
+  const { ctx, w, h } = fitCanvas(canvas);
+  ctx.clearRect(0, 0, w, h);
+
+  const res = state.detResult;
+  const curve = res?.curve || [];
+  if (!curve.length) {
+    ctx.fillStyle = "#64748b";
+    ctx.font = "13px sans-serif";
+    ctx.textAlign = "center";
+    ctx.fillText("Click \"Calculate det'(Δ)\" to plot the Selberg t₀ plateau stability curve.", w / 2, h / 2);
+    return;
+  }
+
+  const pad = { l: 68, r: 20, t: 24, b: 36 };
+  const pw = w - pad.l - pad.r;
+  const ph = h - pad.t - pad.b;
+
+  const t0s = curve.map((p) => p.t0);
+  const tmin = t0s[0], tmax = t0s[t0s.length - 1];
+
+  // Focus y-range around plateau value so small variations are clearly visible (clip extreme boundary blowup)
+  const centerDet = res.summary?.det ?? curve[Math.floor(curve.length / 2)].det_corr;
+  const finiteDets = [];
+  curve.forEach((p) => {
+    if (p.det_corr != null && Number.isFinite(p.det_corr)) finiteDets.push(p.det_corr);
+    if (p.det_raw != null && Number.isFinite(p.det_raw)) finiteDets.push(p.det_raw);
+  });
+  finiteDets.sort((a, b) => a - b);
+  let ymin = finiteDets[0];
+  let ymax = finiteDets[finiteDets.length - 1];
+  if (centerDet != null && Number.isFinite(centerDet) && centerDet > 0) {
+    // Keep y-window within reasonable band around the plateau if tails explode
+    const loCap = Math.min(ymin, centerDet * 0.98);
+    const hiCap = Math.min(ymax, centerDet * 1.15);
+    ymin = Math.max(loCap, centerDet * 0.85);
+    ymax = Math.max(hiCap, centerDet * 1.005);
+    // If all points are very flat around plateau, zoom in cleanly around actual min/max
+    const innerVals = finiteDets.filter((v) => v >= centerDet * 0.85 && v <= centerDet * 1.15);
+    if (innerVals.length >= 4) {
+      const iMin = Math.min(...innerVals);
+      const iMax = Math.max(...innerVals);
+      const span = Math.max(iMax - iMin, Math.abs(centerDet) * 1e-6);
+      ymin = iMin - span * 0.15;
+      ymax = iMax + span * 0.15;
+    }
+  }
+  if (!(ymax > ymin)) { ymin -= 1; ymax += 1; }
+
+  const xPx = (t) => pad.l + ((t - tmin) / (tmax - tmin || 1)) * pw;
+  const yPx = (v) => pad.t + ((ymax - v) / (ymax - ymin)) * ph;
+
+  // Grid & Y labels
+  ctx.strokeStyle = "#1e293b";
+  ctx.lineWidth = 1;
+  ctx.fillStyle = "#94a3b8";
+  ctx.font = "10px monospace";
+  ctx.textAlign = "right";
+  const spanY = ymax - ymin;
+  const prec = spanY < 1e-4 ? 7 : (spanY < 1e-2 ? 5 : (spanY < 0.2 ? 4 : 3));
+  for (let k = 0; k <= 5; k++) {
+    const val = ymin + (k / 5) * spanY;
+    const py = yPx(val);
+    ctx.beginPath(); ctx.moveTo(pad.l, py); ctx.lineTo(w - pad.r, py); ctx.stroke();
+    ctx.fillText(val.toFixed(prec), pad.l - 6, py + 3);
+  }
+
+  // Plateau vertical marker t0*
+  const tStar = res.summary?.t0;
+  if (tStar != null && tStar >= tmin && tStar <= tmax) {
+    const px = xPx(tStar);
+    ctx.strokeStyle = "rgba(34, 197, 94, 0.7)";
+    ctx.setLineDash([4, 4]);
+    ctx.beginPath(); ctx.moveTo(px, pad.t); ctx.lineTo(px, h - pad.b); ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.fillStyle = "#86efac";
+    ctx.textAlign = "left";
+    ctx.fillText(`t₀*=${tStar.toFixed(4)}`, Math.min(px + 5, w - pad.r - 70), pad.t + 12);
+  }
+
+  // Clip plot area for curves
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(pad.l, pad.t, pw, ph);
+  ctx.clip();
+
+  // Raw (uncorrected) curve (dashed amber)
+  ctx.beginPath();
+  let started = false;
+  curve.forEach((p) => {
+    if (p.det_raw == null || !Number.isFinite(p.det_raw)) return;
+    const px = xPx(p.t0), py = yPx(p.det_raw);
+    if (!started) { ctx.moveTo(px, py); started = true; }
+    else ctx.lineTo(px, py);
+  });
+  ctx.strokeStyle = "#f59e0b";
+  ctx.lineWidth = 1.6;
+  ctx.setLineDash([5, 4]);
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  // Tail-corrected curve (solid blue)
+  ctx.beginPath();
+  started = false;
+  curve.forEach((p) => {
+    if (p.det_corr == null || !Number.isFinite(p.det_corr)) return;
+    const px = xPx(p.t0), py = yPx(p.det_corr);
+    if (!started) { ctx.moveTo(px, py); started = true; }
+    else ctx.lineTo(px, py);
+  });
+  ctx.strokeStyle = "#3b82f6";
+  ctx.lineWidth = 2.1;
+  ctx.stroke();
+
+  // Highlight selected point (t0*, det)
+  if (tStar != null && res.summary?.det != null) {
+    ctx.beginPath();
+    ctx.arc(xPx(tStar), yPx(res.summary.det), 4.5, 0, Math.PI * 2);
+    ctx.fillStyle = "#22c55e";
+    ctx.fill();
+    ctx.strokeStyle = "#080c12";
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+  }
+  ctx.restore();
+
+  // X axis labels
+  ctx.fillStyle = "#94a3b8";
+  ctx.textAlign = "center";
+  for (let k = 0; k <= 5; k++) {
+    const tv = tmin + (k / 5) * (tmax - tmin);
+    ctx.fillText(tv.toFixed(3), xPx(tv), h - 12);
+  }
+
+  // Inline Legend (top-right)
+  ctx.font = "10.5px sans-serif";
+  ctx.textAlign = "right";
+  ctx.fillStyle = "#60a5fa";
+  ctx.fillText("— Tail-corrected", w - pad.r - 4, pad.t + 12);
+  ctx.fillStyle = "#fbbf24";
+  ctx.fillText("-- Uncorrected", w - pad.r - 4, pad.t + 26);
+}
+
+function onDetHover(e) {
+  const curve = state.detResult?.curve || [];
+  if (!curve.length) return;
+  const rect = $("detCanvas").getBoundingClientRect();
+  const mx = e.clientX - rect.left;
+  const padL = 68, padR = 20;
+  const pw = rect.width - padL - padR;
+  const tmin = curve[0].t0, tmax = curve[curve.length - 1].t0;
+  const targetT = tmin + ((mx - padL) / (pw || 1)) * (tmax - tmin);
+  const best = curve.reduce((a, b) => (Math.abs(b.t0 - targetT) < Math.abs(a.t0 - targetT) ? b : a));
+  $("detHoverInfo").textContent =
+    `t₀ = ${best.t0.toFixed(4)} · tail-corr = ${best.det_corr?.toFixed(8) ?? "—"} · raw = ${best.det_raw?.toFixed(8) ?? "—"} · weyl_tail = ${best.weyl_tail.toExponential(2)}`;
 }
 
 init();

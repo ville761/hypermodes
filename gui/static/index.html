@@ -245,6 +245,7 @@
       <nav class="main-tabs">
         <button class="main-tab-btn active" data-main-tab="surface">Surface &amp; Topology</button>
         <button class="main-tab-btn" data-main-tab="spectrum">Eigenvalues &amp; Spectrum <span id="eigCountBadge" class="badge hidden"></span></button>
+        <button class="main-tab-btn" data-main-tab="determinant">Spectral Determinant</button>
         <button class="main-tab-btn" data-main-tab="eigenfunction">Eigenfunction Plotter</button>
         <button class="main-tab-btn" data-main-tab="console">Run Console <span id="runBadge" class="badge hidden"></span></button>
       </nav>
@@ -348,6 +349,7 @@
                 <span class="muted" id="eigWorkDirLabel">No run loaded</span>
               </div>
               <div class="viz-actions">
+                <button class="btn btn-xs btn-primary" id="btnJumpDeterminant" title="Compute zeta-regularized spectral determinant det'(Δ) from these eigenvalues">Compute det'(Δ) →</button>
                 <button class="btn btn-xs btn-secondary" id="btnExportCsv">Export CSV</button>
                 <button class="btn btn-xs btn-secondary btn-expand" data-expand="cardEigTable" title="Expand / Restore">⤢</button>
               </div>
@@ -392,7 +394,123 @@
         </div>
       </div>
 
-      <!-- Tab 3: Eigenfunction Plotter -->
+      <!-- Tab 3: Spectral Determinant -->
+      <div id="tabDeterminant" class="main-panel">
+        <div class="viz-card det-controls-card">
+          <div class="viz-header">
+            <div>
+              <h4>Spectral Determinant det'(Δ) via Selberg Heat-Trace Splitting</h4>
+              <span class="muted">Runs <code>scripts/spectral_determinant.py</code> on active solver eigenvalues or reference spectra</span>
+            </div>
+            <div class="viz-actions">
+              <button class="btn btn-xs btn-secondary" id="btnCopyDetCli" title="Copy spectral_determinant.py command">Copy CLI</button>
+              <button class="btn btn-primary" id="btnCalcDet">Calculate det'(Δ)</button>
+            </div>
+          </div>
+
+          <div class="det-controls-body">
+            <div class="det-grid">
+              <label>
+                <span>Spectrum Source</span>
+                <select id="detSourceSelect">
+                  <option value="run">Current Run (eig2.000 / eig.000)</option>
+                  <option value="table">Current Eigenvalue Table (pairs)</option>
+                </select>
+              </label>
+              <label>
+                <span>Genus (g)</span>
+                <input type="number" id="detGenus" min="2" max="20" step="1" value="2" />
+              </label>
+              <label>
+                <span>t₀ min</span>
+                <input type="number" id="detT0Min" step="0.01" min="0.005" value="0.05" />
+              </label>
+              <label>
+                <span>t₀ max</span>
+                <input type="number" id="detT0Max" step="0.01" min="0.01" value="0.45" />
+              </label>
+              <label>
+                <span>Explicit t₀ (optional)</span>
+                <input type="text" id="detT0" placeholder="auto plateau" />
+              </label>
+              <label>
+                <span>sig_tol (eig mode)</span>
+                <input type="text" id="detSigTol" value="1e-3" />
+              </label>
+              <label>
+                <span>gap_min</span>
+                <input type="number" id="detGapMin" step="1" min="1" value="20" />
+              </label>
+              <label>
+                <span>Systole L (optional)</span>
+                <div class="det-systole-row">
+                  <input type="text" id="detSystole" placeholder="min cuff ℓ" />
+                  <button class="btn btn-xs btn-secondary" id="btnUseMinCuff" title="Fill with shortest cuff length from current surface">min ℓ</button>
+                </div>
+              </label>
+            </div>
+
+            <div class="det-options-bar">
+              <label class="checkbox-label"><input type="checkbox" id="detTailCorrect" checked /> Subtract Weyl tail above Λ_max (--tail-correct)</label>
+              <code class="det-cli-preview" id="detCliPreview">python3 scripts/spectral_determinant.py eig.000 --genus 2 --sweep --tail-correct</code>
+            </div>
+          </div>
+        </div>
+
+        <div id="detWarningsBanner" class="warning-banner hidden"></div>
+
+        <div class="summary-strip det-summary-strip">
+          <div class="stat-box">
+            <div class="stat-label">det'(Δ)</div>
+            <div class="stat-val" id="detStatVal">—</div>
+          </div>
+          <div class="stat-box">
+            <div class="stat-label">log det'(Δ)</div>
+            <div class="stat-val" id="detStatLog">—</div>
+          </div>
+          <div class="stat-box">
+            <div class="stat-label">Splitting t₀* (slope)</div>
+            <div class="stat-val" id="detStatT0">—</div>
+          </div>
+          <div class="stat-box">
+            <div class="stat-label">Weyl Tail / Systole</div>
+            <div class="stat-val" id="detStatTail">—</div>
+          </div>
+        </div>
+
+        <div class="panel-split">
+          <div class="viz-card" id="cardDetPlot">
+            <div class="viz-header">
+              <div>
+                <h4>Plateau Stability Curve det'(Δ; t₀)</h4>
+                <span class="muted" id="detHoverInfo">Hover curve to inspect (t₀, det' raw, det' tail-corrected)</span>
+              </div>
+              <div class="viz-actions">
+                <button class="btn btn-xs btn-secondary" id="btnExportDetPng">PNG</button>
+                <button class="btn btn-xs btn-secondary btn-expand" data-expand="cardDetPlot" title="Expand / Restore">⤢</button>
+              </div>
+            </div>
+            <div class="canvas-wrap">
+              <canvas id="detCanvas"></canvas>
+            </div>
+          </div>
+
+          <div class="viz-card" id="cardDetOutput">
+            <div class="viz-header">
+              <div>
+                <h4>Script Output (spectral_determinant.py)</h4>
+                <span class="muted" id="detOutputMeta">Run calculation to view stability table &amp; diagnostics</span>
+              </div>
+              <div class="viz-actions">
+                <button class="btn btn-xs btn-secondary btn-expand" data-expand="cardDetOutput" title="Expand / Restore">⤢</button>
+              </div>
+            </div>
+            <pre id="detOutputLog" class="console-log"></pre>
+          </div>
+        </div>
+      </div>
+
+      <!-- Tab 4: Eigenfunction Plotter -->
       <div id="tabEigenfunction" class="main-panel">
         <div class="viz-card full-card" id="cardPsi">
           <div class="viz-header psi-header">
