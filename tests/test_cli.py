@@ -1285,6 +1285,37 @@ sig0 = 0.05
         self.assertEqual(len(data_lines(out_empty["error_estimates"])), 0)
         self.assertEqual(len(data_lines(out_empty["eig2.000"])), 0)
 
+    def test_task6_close_eigenvalues_klein_36_37(self):
+        with tempfile.TemporaryDirectory(prefix="hypermodes_klein_36_37_") as tmpdir:
+            proc = subprocess.run(
+                [
+                    str(HYPERMODES_BIN),
+                    str(REPO_ROOT / "examples" / "klein_quartic_input.dat"),
+                    "--task", "6",
+                    "--lam0", "35.5",
+                    "--lam1", "38.5",
+                ],
+                cwd=tmpdir,
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertNotIn("Warning in task4", proc.stderr)
+            err_rows = [
+                parse_float_tokens(ln)
+                for ln in data_lines((Path(tmpdir) / "error_estimates").read_text())
+            ]
+            self.assertEqual(len(err_rows), 2)
+            for row, expected_lam in zip(err_rows, (36.45554434, 37.42458018)):
+                self.assertEqual(len(row), 17)
+                self.assertAlmostEqual(row[0], expected_lam, delta=1.0e-4)
+                self.assertEqual(int(round(row[13])), 8)
+                self.assertGreater(row[14], 1.0e4)
+                self.assertGreater(row[15], 0.85)
+                self.assertLess(row[16], 5.0)
+                self.assertTrue(all(e < 1.0e-2 for e in row[1:9]))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -39,7 +39,8 @@ module surface
 
   private
   public :: init,init_general,getrelsingval,getrelsingval_sector,get_num_sectors, &
-            writeevec,writeerror,compute_error,init_error_test_grid,err_cert_t,plot
+            writeevec,writeerror,compute_error,init_error_test_grid,err_cert_t, &
+            count_cluster_multiplicity,plot
 
   interface init
     module procedure init_legacy, init_general
@@ -1120,6 +1121,111 @@ pure real(WP) function error_bound_const(L_val)
     res_dt = sqrt(sdt)
   end subroutine legacy_jump_norms
 
+  pure integer function count_cluster_multiplicity(s_vals, sig0_in, rtol_in) result(mult)
+    ! Infer eigenspace multiplicity from ascending singular values < sig0_in, splitting
+    ! at the sharpest spectral gap (>= 100x above rtol floor) so nearby clusters do not merge.
+    real(WP), dimension(:), intent(in) :: s_vals
+    real(WP), intent(in) :: sig0_in
+    real(WP), intent(in), optional :: rtol_in
+
+    integer :: ns, n_cand, k, best_k
+    real(WP) :: floor_val, outer_ratio, ratio, best_ratio
+
+    ns = size(s_vals)
+    n_cand = 0
+    do k = 1, ns
+      if(s_vals(k) < sig0_in) then
+        n_cand = n_cand + 1
+      else
+        exit
+      end if
+    end do
+    mult = n_cand
+    if(n_cand <= 1) return
+
+    floor_val = 1.0e-5_wp
+    if(present(rtol_in)) floor_val = max(floor_val, 100.0_wp * rtol_in)
+
+    outer_ratio = zero
+    if(n_cand < ns) then
+      outer_ratio = s_vals(n_cand + 1) / max(s_vals(n_cand), 1.0e-15_wp)
+    end if
+
+    best_k = 0
+    best_ratio = zero
+    do k = 1, n_cand - 1
+      if(s_vals(k + 1) >= floor_val) then
+        ratio = s_vals(k + 1) / max(s_vals(k), 1.0e-15_wp)
+        if(ratio >= 100.0_wp .and. ratio > best_ratio) then
+          best_ratio = ratio
+          best_k = k
+        end if
+      end if
+    end do
+
+    if(best_k > 0 .and. best_ratio > outer_ratio) then
+      mult = best_k
+    end if
+  end function count_cluster_multiplicity
+
+  subroutine orthonormalize_gram_ordered(minner, w_modes, caller_name, gram_min_val, Aw_modes)
+    ! Order-preserving L^2(Sigma) Gram-Schmidt (upper Cholesky W <- W * R^{-1}) in ascending
+    ! singular-value order so larger-residual modes cannot contaminate better-converged modes.
+    use linalg, only : chol_factor_spd, rsvddcmp
+    real(WP), dimension(:,:), intent(in) :: minner
+    real(WP), dimension(:,:), intent(inout) :: w_modes
+    character(len=*), intent(in) :: caller_name
+    real(WP), intent(out) :: gram_min_val
+    real(WP), dimension(:,:), intent(inout), optional :: Aw_modes
+
+    integer :: m, i, j, info
+    real(WP), dimension(:,:), allocatable :: minner_svd, esv, R_chol, tildew, tilde_Aw
+    real(WP), dimension(:), allocatable :: esigs
+
+    m = size(minner, 1)
+    if(m <= 1) then
+      gram_min_val = one
+      return
+    end if
+
+    allocate(minner_svd(m, m), esv(m, m), esigs(m), R_chol(m, m))
+    minner_svd = minner
+    call rsvddcmp(minner_svd, esigs, esv)
+    gram_min_val = minval(esigs(1:m))
+
+    R_chol = minner
+    call chol_factor_spd(R_chol, info)
+    if(info == 0) then
+      do j = 1, m
+        do i = 1, j - 1
+          w_modes(:, j) = w_modes(:, j) - R_chol(i, j) * w_modes(:, i)
+          if(present(Aw_modes)) Aw_modes(:, j) = Aw_modes(:, j) - R_chol(i, j) * Aw_modes(:, i)
+        end do
+        w_modes(:, j) = w_modes(:, j) / R_chol(j, j)
+        if(present(Aw_modes)) Aw_modes(:, j) = Aw_modes(:, j) / R_chol(j, j)
+      end do
+    else
+      allocate(tildew(size(w_modes, 1), m))
+      tildew = matmul(w_modes(:, 1:m), esv)
+      if(present(Aw_modes)) then
+        allocate(tilde_Aw(size(Aw_modes, 1), m))
+        tilde_Aw = matmul(Aw_modes(:, 1:m), esv)
+      end if
+      do i = 1, m
+        if(esigs(i) <= zero) then
+          if(present(Aw_modes)) deallocate(tilde_Aw)
+          deallocate(tildew, minner_svd, esv, esigs, R_chol)
+          call fatal_error('Error in ' // trim(caller_name) // ': Non-positive overlap singular value.')
+        end if
+        w_modes(:, i) = tildew(:, i) / sqrt(esigs(i))
+        if(present(Aw_modes)) Aw_modes(:, i) = tilde_Aw(:, i) / sqrt(esigs(i))
+      end do
+      if(present(Aw_modes)) deallocate(tilde_Aw)
+      deallocate(tildew)
+    end if
+    deallocate(minner_svd, esv, esigs, R_chol)
+  end subroutine orthonormalize_gram_ordered
+
   subroutine finalize_cert_diagnostics(isig_in, nsig_in, s_vals, gram_min_val, c_err, &
       w_modes, ru_c, rdn_c, rdt_c, ru_f, rdn_f, rdt_f, nrms_nonmode, err_out, cert_out)
     ! Combine collocation and fine-grid separated jump norms into sharp error bounds and certification metrics.
@@ -1203,7 +1309,7 @@ pure real(WP) function error_bound_const(L_val)
       caller_name, err_out, cert_out)
     ! Solve smallest modes on legacy genus-2 domain, normalize via central-difference Green's formula,
     ! orthonormalize degenerate subspaces, and optionally compute interleaved fine-grid error bounds.
-    use linalg, only : rsvddcmp, norm
+    use linalg, only : norm
     real(WP), intent(in) :: lam, sig0_in
     integer, intent(in) :: nsig_in
     integer, intent(out) :: isig_out
@@ -1214,10 +1320,10 @@ pure real(WP) function error_bound_const(L_val)
     type(err_cert_t), intent(out), optional :: cert_out
 
     real(WP), dimension(:,:), allocatable :: A_loc, B_loc, Aw_colloc, sw1, sw2, sw_minus
-    real(WP), dimension(:,:), allocatable :: minner, esv, tildew, tilde_Aw, w_nonmode_1
-    real(WP), dimension(:), allocatable :: s, nrms_tmp, esigs, collar_nrms
+    real(WP), dimension(:,:), allocatable :: minner, w_nonmode_1
+    real(WP), dimension(:), allocatable :: s, nrms_tmp, collar_nrms
     real(WP), dimension(:), allocatable :: ru_c, rdn_c, rdt_c, ru_f, rdn_f, rdt_f
-    real(WP) :: deltalam, symplform, normconst, gram_min_val, c_err
+    real(WP) :: deltalam, symplform, s_ij, s_ji, normconst, gram_min_val, c_err
     integer :: ns, j, i, im, nb11, nf_test
     logical :: need_cert
 
@@ -1235,10 +1341,7 @@ pure real(WP) function error_bound_const(L_val)
     call getAB_local(lam, A_loc, B_loc, nrms_out)
     call solve_sector_modes(A_loc, B_loc, nsig_in, s, w_out(1:n2, 1:nsig_in))
 
-    isig_out = 0
-    do j = 1, nsig_in
-      if(s(j) < sig0_in) isig_out = isig_out + 1
-    end do
+    isig_out = count_cluster_multiplicity(s, sig0_in, rtol)
     if(isig_out == 0) then
       write(error_unit, '(A,A,A,G14.6,A,G14.6,A)') &
         'Warning in ', trim(caller_name), ': No singular value below sig0 at lam = ', &
@@ -1297,33 +1400,30 @@ pure real(WP) function error_bound_const(L_val)
       end do
 
       if(isig_out > 1) then
-        allocate(minner(isig_out, isig_out), esv(isig_out, isig_out), esigs(isig_out), tildew(n2, isig_out))
-        if(need_cert) allocate(tilde_Aw(n1, isig_out))
+        allocate(minner(isig_out, isig_out))
         do i = 1, isig_out
           minner(i, i) = one
           do j = i + 1, isig_out
-            symplform = zero
+            s_ij = zero
+            s_ji = zero
             do im = 1, sympldim
-              symplform = symplform - sw1(sympl(im), i) * sw2(dsympl(im), j) + &
-                          sw1(dsympl(im), i) * sw2(sympl(im), j)
+              s_ij = s_ij - sw1(sympl(im), i) * sw2(dsympl(im), j) + &
+                     sw1(dsympl(im), i) * sw2(sympl(im), j)
+              s_ji = s_ji - sw1(sympl(im), j) * sw2(dsympl(im), i) + &
+                     sw1(dsympl(im), j) * sw2(sympl(im), i)
             end do
+            symplform = half * (s_ij + s_ji)
             minner(i, j) = symplform
             minner(j, i) = symplform
           end do
         end do
-        call rsvddcmp(minner, esigs, esv)
-        gram_min_val = minval(esigs(1:isig_out))
-        tildew = matmul(w_out(:, 1:isig_out), esv)
-        if(need_cert) tilde_Aw = matmul(Aw_colloc(:, 1:isig_out), esv)
-        do i = 1, isig_out
-          if(esigs(i) <= zero) then
-            call fatal_error('Error in ' // trim(caller_name) // ': Non-positive overlap singular value.')
-          end if
-          w_out(:, i) = tildew(:, i) / sqrt(esigs(i))
-          if(need_cert) Aw_colloc(:, i) = tilde_Aw(:, i) / sqrt(esigs(i))
-        end do
-        if(need_cert) deallocate(tilde_Aw)
-        deallocate(minner, esv, esigs, tildew)
+        if(need_cert) then
+          call orthonormalize_gram_ordered(minner, w_out(:, 1:isig_out), caller_name, &
+            gram_min_val, Aw_modes=Aw_colloc(:, 1:isig_out))
+        else
+          call orthonormalize_gram_ordered(minner, w_out(:, 1:isig_out), caller_name, gram_min_val)
+        end if
+        deallocate(minner)
       else
         gram_min_val = one
       end if
@@ -4216,7 +4316,7 @@ subroutine tocomplex(x,y)
   subroutine compute_orthonormal_modes_multi(lam, sig0_in, nsig_in, isig_out, w_out, caller_name, err_out, cert_out)
     ! Shared central-difference Green's formula L^2(Sigma) normalization, orthonormalization,
     ! and optional interleaved fine-grid error certification.
-    use linalg, only : rsvddcmp, norm
+    use linalg, only : norm
     real(WP), intent(in) :: lam, sig0_in
     integer, intent(in) :: nsig_in
     integer, intent(out) :: isig_out
@@ -4225,10 +4325,10 @@ subroutine tocomplex(x,y)
     real(WP), dimension(:), intent(out), optional :: err_out
     type(err_cert_t), intent(out), optional :: cert_out
 
-    real(WP), dimension(:), allocatable :: s, esigs, collar_nrms, ru_c, rdn_c, rdt_c, ru_f, rdn_f, rdt_f
+    real(WP), dimension(:), allocatable :: s, collar_nrms, ru_c, rdn_c, rdt_c, ru_f, rdn_f, rdt_f
     real(WP), dimension(:,:), allocatable :: sw1_u, sw1_dn, sw2_u, sw2_dn, swm_u, swm_dn
-    real(WP), dimension(:,:), allocatable :: minner, esv, tildew, Aw_colloc, tilde_Aw, w_nonmode_1
-    real(WP) :: deltalam, symplform, normconst, gram_min_val, c_err
+    real(WP), dimension(:,:), allocatable :: minner, Aw_colloc, w_nonmode_1
+    real(WP) :: deltalam, symplform, s_ij, s_ji, normconst, gram_min_val, c_err
     integer :: j, i, ns, nf_test
     logical :: need_cert
 
@@ -4252,10 +4352,7 @@ subroutine tocomplex(x,y)
       call solve_multi_modes(lam, nsig_in, s, w_out)
     end if
 
-    isig_out = 0
-    do j = 1, nsig_in
-      if(s(j) < sig0_in) isig_out = isig_out + 1
-    end do
+    isig_out = count_cluster_multiplicity(s, sig0_in, rtol)
     if(isig_out == 0) then
       write(error_unit, '(A,A,A,G14.6,A,G14.6,A)') &
         'Warning in ', trim(caller_name), ': No singular value below sig0 at lam = ', &
@@ -4299,31 +4396,24 @@ subroutine tocomplex(x,y)
       end do
 
       if(isig_out > 1) then
-        allocate(minner(isig_out, isig_out), esv(isig_out, isig_out), esigs(isig_out), tildew(surf%n2, isig_out))
-        if(need_cert) allocate(tilde_Aw(surf%n1, isig_out))
+        allocate(minner(isig_out, isig_out))
         do i = 1, isig_out
           minner(i, i) = one
           do j = i + 1, isig_out
-            symplform = -dot_product(sw1_u(:, i), sw2_dn(:, j)) + dot_product(sw1_dn(:, i), sw2_u(:, j))
+            s_ij = -dot_product(sw1_u(:, i), sw2_dn(:, j)) + dot_product(sw1_dn(:, i), sw2_u(:, j))
+            s_ji = -dot_product(sw1_u(:, j), sw2_dn(:, i)) + dot_product(sw1_dn(:, j), sw2_u(:, i))
+            symplform = half * (s_ij + s_ji)
             minner(i, j) = symplform
             minner(j, i) = symplform
           end do
         end do
-        call rsvddcmp(minner, esigs, esv)
-        gram_min_val = minval(esigs(1:isig_out))
-        tildew = matmul(w_out(:, 1:isig_out), esv)
-        if(need_cert) tilde_Aw = matmul(Aw_colloc(:, 1:isig_out), esv)
-        do i = 1, isig_out
-          if(esigs(i) <= zero) then
-            if(need_cert) deallocate(Aw_colloc, collar_nrms, tilde_Aw)
-            deallocate(s, sw1_u, sw1_dn, sw2_u, sw2_dn, minner, esv, esigs, tildew)
-            call fatal_error('Error in ' // trim(caller_name) // ': Non-positive overlap singular value.')
-          end if
-          w_out(:, i) = tildew(:, i) / sqrt(esigs(i))
-          if(need_cert) Aw_colloc(:, i) = tilde_Aw(:, i) / sqrt(esigs(i))
-        end do
-        if(need_cert) deallocate(tilde_Aw)
-        deallocate(minner, esv, esigs, tildew)
+        if(need_cert) then
+          call orthonormalize_gram_ordered(minner, w_out(:, 1:isig_out), caller_name, &
+            gram_min_val, Aw_modes=Aw_colloc(:, 1:isig_out))
+        else
+          call orthonormalize_gram_ordered(minner, w_out(:, 1:isig_out), caller_name, gram_min_val)
+        end if
+        deallocate(minner)
       else
         gram_min_val = one
       end if

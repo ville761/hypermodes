@@ -47,7 +47,7 @@ subroutine task1(ell1,ell2,ell3,t1,t2,t3,N,lam0,lam1,dlam1,dlam2,nb1,ouf,rc, &
   ! given by MW - Fenchel-Nielsen parameters.
 
   use params
-  use surface, only : init, init_general, getrelsingval
+  use surface, only : init, init_general, getrelsingval, count_cluster_multiplicity
   use util, only : free_memory
   implicit none
   integer, parameter :: nsmax = 64 ! max number of singular values given
@@ -239,12 +239,9 @@ subroutine task1(ell1,ell2,ell3,t1,t2,t3,N,lam0,lam1,dlam1,dlam2,nb1,ouf,rc, &
       write(*,'(A,I3,A1)',advance='no') 'Estimated eigenvalue n:o',j,':'
       write(*,fm1) cand_lam(j), cand_sigs(1, j)
       write(99,fm2) cand_lam(j), cand_sigs(1:ns, j)
-      mult_j = 0
-      do k = 1, ns
-        if(cand_sigs(k, j) < sig0) mult_j = mult_j + 1
-      end do
+      mult_j = count_cluster_multiplicity(cand_sigs(1:ns, j), sig0, rtol)
       nmodes = nmodes + max(1, mult_j)
-      if(cand_sigs(ns, j) < sig0) then
+      if(mult_j >= ns) then
         write(error_unit, '(A,I0,A,G14.6,A)') &
           'Warning in task1: All ', ns, ' singular values < sig0 at lam = ', &
           cand_lam(j), ' (multiplicity may exceed nsig).'
@@ -360,7 +357,7 @@ subroutine task3(ell1,ell2,ell3,t1,t2,t3,dlam,N,nb1,rc, &
   ! them.
 
   use params
-  use surface, only : init, init_general, getrelsingval
+  use surface, only : init, init_general, getrelsingval, count_cluster_multiplicity
   use util, only : free_memory
   implicit none
 

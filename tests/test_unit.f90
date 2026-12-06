@@ -785,7 +785,8 @@ contains
   end subroutine test_surface_sparse_vs_dense_svd
 
   subroutine test_surface_error_certification()
-    use surface, only : init, init_general, init_error_test_grid, compute_error, err_cert_t
+    use surface, only : init, init_general, init_error_test_grid, compute_error, &
+                        err_cert_t, count_cluster_multiplicity
     real(WP), parameter :: ell1 = 4.8969048953561515800106198272717_wp
     real(WP), parameter :: ell2 = 3.0571418389619963225449123695873_wp
     real(WP), parameter :: ell_bolza(3) = [ell1, ell2, ell2]
@@ -832,6 +833,25 @@ contains
       'multi-chart Option B error estimates failed multiplicity split')
     call assert_true(cert_mul%res_dt_max < 1.0e-5_wp, 'multi-chart Option B tangential jump unexpectedly large')
     call assert_true(cert_mul%err_fine_max > zero, 'multi-chart Option B err_fine_max should be positive')
+
+    ! Gap-aware multiplicity detection prevents neighbor clusters from merging
+    call assert_eq_int(count_cluster_multiplicity( &
+      [1.5e-7_wp, 1.9e-7_wp, 2.1e-7_wp, 2.1e-7_wp, 3.1e-7_wp, 4.8e-7_wp, 4.8e-7_wp, 5.8e-7_wp, &
+       3.7e-2_wp, 4.1e-2_wp, 4.1e-2_wp, 4.7e-2_wp], 0.05_wp, 1.0e-12_wp), 8, &
+      'Klein 36.4555 gap-aware multiplicity /= 8')
+    call assert_eq_int(count_cluster_multiplicity( &
+      [1.0e-9_wp, 1.0e-9_wp, 1.6e-9_wp, 1.8e-9_wp, 2.5e-9_wp, 2.5e-9_wp, 4.8e-9_wp, 9.5e-9_wp, &
+       9.3e-4_wp, 9.3e-4_wp, 1.4e-3_wp, 1.4e-3_wp, 1.6e-3_wp, 1.7e-3_wp, 2.3e-3_wp, 0.12_wp], &
+      0.05_wp, 1.0e-12_wp), 8, 'Klein 57.812 ultra-close pair multiplicity /= 8')
+    call assert_eq_int(count_cluster_multiplicity( &
+      [3.8e-13_wp, 9.1e-13_wp], 0.1_wp, 1.0e-12_wp), 2, &
+      'saturated nsig=2 multiplicity /= 2')
+    call assert_eq_int(count_cluster_multiplicity( &
+      [1.0e-12_wp, 1.0e-9_wp, 1.0e-9_wp, 0.2_wp], 0.1_wp, 1.0e-12_wp), 3, &
+      'Brent-polished triple split below floor unexpectedly')
+    call assert_eq_int(count_cluster_multiplicity( &
+      [0.2_wp, 0.3_wp], 0.1_wp, 1.0e-12_wp), 0, &
+      'non-eigenvalue multiplicity /= 0')
 
     call end_test()
   end subroutine test_surface_error_certification
