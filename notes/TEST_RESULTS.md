@@ -8,9 +8,9 @@ Recorded on branch `higher-genus` at commit `d869a43` (`tag: higher-genus-phase5
 | :--- | :--- | :---: | :---: | :---: | :--- |
 | `make test-unit` | `test_unit` ([tests/test_unit.f90](tests/test_unit.f90)) | `13 / 13` | Pass | `< 0.5s` | Core modules, Option A & B multi-chart assembly, sparse vs dense LOBPCG |
 | `make test-cli` | `unittest` ([tests/test_cli.py](tests/test_cli.py)) | `17 / 17` | Pass | `6.571s` | End-to-end CLI across $g = 2, 3, 4, 5, 8$, `task = 1..5`, CLI args, error guards |
-| `make test-bolza` | `unittest` ([tests/bolza_reference_check.py](tests/bolza_reference_check.py)) | `1 / 1` | Pass | `6.852s` | First 33 distinct eigenvalues (99 modes, $\lambda \le 102$) vs [test/bolza_eigen.dat](test/bolza_eigen.dat) |
-| `make test-klein` | `unittest` ([tests/klein_reference_check.py](tests/klein_reference_check.py)) | `1 / 1` | Pass | `23.714s` | All 28 distinct eigenvalues (197 modes, $\lambda \le 98$) vs [test/klein_quartic_eigen.dat](test/klein_quartic_eigen.dat) |
-| `make test-bring` | `unittest` ([tests/bring_reference_check.py](tests/bring_reference_check.py)) | `1 / 1` | Pass | `20.821s` | All 19 distinct eigenvalues (96 modes, $\lambda \le 31.48$) vs [test/bring_eigen.dat](test/bring_eigen.dat) |
+| `make test-bolza` | `unittest` ([tests/bolza_reference_check.py](tests/bolza_reference_check.py)) | `1 / 1` | Pass | `6.852s` | First 33 distinct eigenvalues (99 modes, $\lambda \le 102$) vs [examples/bolza_eigen.dat](examples/bolza_eigen.dat) |
+| `make test-klein` | `unittest` ([tests/klein_reference_check.py](tests/klein_reference_check.py)) | `1 / 1` | Pass | `23.714s` | All 28 distinct eigenvalues (197 modes, $\lambda \le 98$) vs [examples/klein_quartic_eigen.dat](examples/klein_quartic_eigen.dat) |
+| `make test-bring` | `unittest` ([tests/bring_reference_check.py](tests/bring_reference_check.py)) | `1 / 1` | Pass | `20.821s` | All 19 distinct eigenvalues (96 modes, $\lambda \le 31.48$) vs [examples/bring_eigen.dat](examples/bring_eigen.dat) |
 
 ---
 
@@ -72,16 +72,16 @@ All reference tables originate from FreeFEM++ computations in J. Cook / Joseph (
 
 ## 4. Sample Inputs & Genus-8 Sparse LOBPCG Benchmark
 
-### Verified Sample Input Files in `test/`
+### Verified Sample Input Files in `examples/`
 
-- [test/bolza_input.dat](test/bolza_input.dat) — Genus-2 Bolza (`0.40s`, 6 eigenvalues in `[0, 20]`).
-- [test/klein_quartic_input.dat](test/klein_quartic_input.dat) — Genus-3 Klein quartic (`chart_mode = 2`, 7 eigenvalues in `[0, 25]`).
-- [test/bring_input.dat](test/bring_input.dat) — Genus-4 Bring's surface (`7.48s`, 8 eigenvalues in `[0, 15]`).
-- [test/buser_g8_s1_input.dat](test/buser_g8_s1_input.dat) & [test/buser_g8_s2_input.dat](test/buser_g8_s2_input.dat) — Genus-8 Buser/Sunada $\mathrm{PSL}(2,7)$ isospectral pair (`3.45s` / `3.64s`, identical 5 eigenvalues in `[0.2, 1.5]`).
+- [examples/bolza_input.dat](examples/bolza_input.dat) — Genus-2 Bolza (`0.40s`, 6 eigenvalues in `[0, 20]`).
+- [examples/klein_quartic_input.dat](examples/klein_quartic_input.dat) — Genus-3 Klein quartic (`chart_mode = 2`, 7 eigenvalues in `[0, 25]`).
+- [examples/bring_input.dat](examples/bring_input.dat) — Genus-4 Bring's surface (`7.48s`, 8 eigenvalues in `[0, 15]`).
+- [examples/buser_g8_s1_input.dat](examples/buser_g8_s1_input.dat) & [examples/buser_g8_s2_input.dat](examples/buser_g8_s2_input.dat) — Genus-8 Buser/Sunada $\mathrm{PSL}(2,7)$ isospectral pair (`3.45s` / `3.64s`, identical 5 eigenvalues in `[0.2, 1.5]`).
 
 ### Genus-8 Dense vs. Sparse Preconditioned LOBPCG Benchmark
 
-Measured on [test/buser_g8_s1_input.dat](test/buser_g8_s1_input.dat) (`genus = 8`, `chart_mode = 2`, `7` paired cylinder charts):
+Measured on [examples/buser_g8_s1_input.dat](examples/buser_g8_s1_input.dat) (`genus = 8`, `chart_mode = 2`, `7` paired cylinder charts):
 
 | Benchmark | $N_{\text{col}}$ | Dense (`svd_mode = 1`) | Sparse LOBPCG (`svd_mode = 2`) | Speedup | Max Discrepancy | Fallbacks |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: |

@@ -6,7 +6,7 @@ This report summarizes the bug fixes, all six performance/accuracy optimizations
 
 ## 1. Executive Summary & Benchmark Progression
 
-All timings below are full end-to-end `task = 1` runs on the Bolza surface ([test/input.dat](test/input.dat): `N = 35`, $\lambda \in [0, 20]$, `rtol = atol = 1e-14`, compiled with `gfortran -O2` / Homebrew GCC 16.2.0 and Homebrew Reference LAPACK/BLAS 3.12.0 on Apple Silicon).
+All timings below are full end-to-end `task = 1` runs on the Bolza surface ([examples/input.dat](examples/input.dat): `N = 35`, $\lambda \in [0, 20]$, `rtol = atol = 1e-14`, compiled with `gfortran -O2` / Homebrew GCC 16.2.0 and Homebrew Reference LAPACK/BLAS 3.12.0 on Apple Silicon).
 
 | Stage | Branch / Commit | `nb1` | Wall Time | Speedup vs Baseline | Max $\Delta\lambda$ vs Ref |
 | :--- | :--- | :---: | :---: | :---: | :--- |
@@ -25,7 +25,7 @@ All timings below are full end-to-end `task = 1` runs on the Bolza surface ([tes
 | **Opt #6**: Discrete symmetry sectors (4 sectors, 8 threads) | `discrete-symmetries` (`e967a36`) | **`20`** | **`0.209s`** | **`151.9x`** | Identical to 1-thread run ($\le 1 \times 10^{-13}$) |
 
 > [!NOTE]
-> - All 6 Bolza eigenvalues (`3.838887258843`, `5.353601341189`, `8.24955481520`, `14.7262167878`, `15.0489161333`, `18.6588196273`) and multiplicities (`3, 4, 2, 4, 3, 3`) agree with [test/eig.000](test/eig.000) across every stage, and `task = 2` (eigenvectors), `task = 3` (refinement), `task = 4` (a posteriori error bounds), and `task = 5` (eigenfunction plots) are verified automatically in [tests/test_cli.py](tests/test_cli.py).
+> - All 6 Bolza eigenvalues (`3.838887258843`, `5.353601341189`, `8.24955481520`, `14.7262167878`, `15.0489161333`, `18.6588196273`) and multiplicities (`3, 4, 2, 4, 3, 3`) agree with [examples/eig.000](examples/eig.000) across every stage, and `task = 2` (eigenvectors), `task = 3` (refinement), `task = 4` (a posteriori error bounds), and `task = 5` (eigenfunction plots) are verified automatically in [tests/test_cli.py](tests/test_cli.py).
 > - With fine stepping (`dlam2 = 0.1`, `1444–1460` scan points on `N = 35, nb1 = 20, nr = 10`), **Opt #6** reduces wall time further to `2.967s` (1 thread) and **`0.678s`** (8 threads, **43.0$\times$** faster than Reference LAPACK 1 thread `29.18s`).
 
 ---

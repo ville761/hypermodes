@@ -1,6 +1,6 @@
 ! Sample input namelist for the genus-4 Bring's surface (triangular prism pants decomposition, Option B paired charts).
 ! Copy to input.dat in a working directory and run ./hypermodes.
-! Set lam1 = 31.48 to reproduce all 19 distinct eigenvalues (total multiplicity 96) in test/bring_eigen.dat.
+! Set lam1 = 31.48 to reproduce all 19 distinct eigenvalues (total multiplicity 96) in examples/bring_eigen.dat.
 &input
 task = 1
 genus = 4

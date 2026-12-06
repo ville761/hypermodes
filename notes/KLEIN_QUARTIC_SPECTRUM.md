@@ -55,5 +55,5 @@ This note lists all **28 distinct positive eigenvalues** (**197** modes counting
 ## Accuracy and Comparison Notes
 
 1. **Convergence:** Between `N = 52` and `N = 56`, `26` of the `28` eigenvalues agree to `<= 1.2e-12`, and the remaining two (`#24` and `#27`) agree to `1.14e-11` and `2.84e-11`.
-2. **Comparison to FreeFEM++ (`arXiv:2108.11825`):** All `28` eigenvalues and multiplicities (`197` modes total, including the closely spaced `#16`/`#17` pair at `57.8120` and `57.8401`) match [klein_quartic_eigen.dat](file:///Users/ville.uski/devel/hypermodes/test/klein_quartic_eigen.dat), while removing the systematic `~0.04%–0.09%` downward conformal FEM bias.
+2. **Comparison to FreeFEM++ (`arXiv:2108.11825`):** All `28` eigenvalues and multiplicities (`197` modes total, including the closely spaced `#16`/`#17` pair at `57.8120` and `57.8401`) match [klein_quartic_eigen.dat](file:///Users/ville.uski/devel/hypermodes/examples/klein_quartic_eigen.dat), while removing the systematic `~0.04%–0.09%` downward conformal FEM bias.
 3. **Group representations of $\operatorname{PSL}(2, 7)$:** Every eigenspace multiplicity (`6`, `7`, or `8`) corresponds to one of the non-trivial irreducible representations of $\operatorname{PSL}(2, 7)$ of dimensions $6, 7, 8$ (no accidental degeneracies occur below $\lambda = 100$).

@@ -30,9 +30,9 @@ You can also run each layer and opt-in full-spectrum reference check independent
 
 - `make test-unit` — compiles and runs the Fortran unit test executable `test_unit` ([tests/test_unit.f90](tests/test_unit.f90)), covering utilities, Fermi transforms, radial basis solvers, LAPACK wrappers (`subspace_svd` / `subspace_svd_rb`), genus-2 symmetry sectors, Option A/B multi-chart Bolza consistency, and Dumbbell isometry.
 - `make test-cli` — builds `hypermodes` and runs `python3 -m unittest` on [tests/test_cli.py](tests/test_cli.py), covering `task = 1..5`, genus-2 twisted/dumbbell surfaces, genus-3 Klein quartic (Option A & B), genus-4 Bring's surface, genus-5 4-sheeted Bolza cube cover, genus-8 Buser $\mathrm{PSL}(2,7)$ isospectral pair, error handling, and `stderr` warnings.
-- `make test-bolza` — opt-in reference validation ([tests/bolza_reference_check.py](tests/bolza_reference_check.py)) against the first 33 distinct nonzero eigenvalues (99 modes, up to $\lambda \approx 101$) of the Bolza surface in [test/bolza_eigen.dat](test/bolza_eigen.dat).
-- `make test-klein` — opt-in reference validation ([tests/klein_reference_check.py](tests/klein_reference_check.py)) against all 28 distinct eigenvalues (197 modes, up to $\lambda \approx 97$) of the Klein quartic in [test/klein_quartic_eigen.dat](test/klein_quartic_eigen.dat) using `chart_mode = 2`.
-- `make test-bring` — opt-in reference validation ([tests/bring_reference_check.py](tests/bring_reference_check.py)) against all 19 distinct eigenvalues (96 modes, up to $\lambda \approx 31.4$) of Bring's surface in [test/bring_eigen.dat](test/bring_eigen.dat) using `chart_mode = 2`.
+- `make test-bolza` — opt-in reference validation ([tests/bolza_reference_check.py](tests/bolza_reference_check.py)) against the first 33 distinct nonzero eigenvalues (99 modes, up to $\lambda \approx 101$) of the Bolza surface in [examples/bolza_eigen.dat](examples/bolza_eigen.dat).
+- `make test-klein` — opt-in reference validation ([tests/klein_reference_check.py](tests/klein_reference_check.py)) against all 28 distinct eigenvalues (197 modes, up to $\lambda \approx 97$) of the Klein quartic in [examples/klein_quartic_eigen.dat](examples/klein_quartic_eigen.dat) using `chart_mode = 2`.
+- `make test-bring` — opt-in reference validation ([tests/bring_reference_check.py](tests/bring_reference_check.py)) against all 19 distinct eigenvalues (96 modes, up to $\lambda \approx 31.4$) of Bring's surface in [examples/bring_eigen.dat](examples/bring_eigen.dat) using `chart_mode = 2`.
 
 All three extended reference targets are excluded from `make test` so routine checks stay fast.
 
@@ -145,10 +145,10 @@ atol = 1.0e-12    ! Absolute tolerance for radial ODE Taylor solver
 
 Setting `target_err` (either in `&input` or via `--target-err 1e-8`) automatically chooses coupled values for any omitted discretization parameters (`N`, `nb1`, `nr`, `nbi`, `rtol`, `atol`, and genus-scaled `dlam1`), accounting for `lam1` and whether `chart_mode = 1` (unpaired) or `2` (paired) is active. Explicitly setting any parameter in `input.dat` or via CLI flags overrides the preset value while still deriving coupled dependent defaults (for example, `nb1` scales from an explicit `N` if `nb1` is omitted).
 
-**One-shot workflow example** (scan, refine, and certify Klein quartic eigenvalues up to $\lambda = 12$ without editing `test/klein_quartic_input.dat`):
+**One-shot workflow example** (scan, refine, and certify Klein quartic eigenvalues up to $\lambda = 12$ without editing `examples/klein_quartic_input.dat`):
 
 ```sh
-./hypermodes test/klein_quartic_input.dat --task 6 --target-err 1e-8 --lam0 2.0 --lam1 12.0
+./hypermodes examples/klein_quartic_input.dat --task 6 --target-err 1e-8 --lam0 2.0 --lam1 12.0
 ```
 
 ### Specifying the Pants Decomposition (`pants`)
@@ -167,12 +167,12 @@ A closed hyperbolic surface of genus $g \ge 2$ decomposes along $C = 3g - 3$ clo
 
 ### Sample Input Files & Higher-Genus Examples
 
-Ready-to-run sample inputs are provided in `test/` (pass directly as `./hypermodes test/<file>` from an output directory, or copy to `input.dat`):
+Ready-to-run sample inputs are provided in `examples/` (pass directly as `./hypermodes examples/<file>` from an output directory, or copy to `input.dat`):
 
-- [test/bolza_input.dat](test/bolza_input.dat) — Genus-2 Bolza surface ($\lambda \in [0, 20]$).
-- [test/klein_quartic_input.dat](test/klein_quartic_input.dat) — Genus-3 Klein quartic ($K_4$ pants decomposition, `chart_mode = 2`, $\lambda \in [0, 25]$).
-- [test/bring_input.dat](test/bring_input.dat) — Genus-4 Bring's surface (triangular prism decomposition, `chart_mode = 2`, $\lambda \in [0, 15]$).
-- [test/buser_g8_s1_input.dat](test/buser_g8_s1_input.dat) and [test/buser_g8_s2_input.dat](test/buser_g8_s2_input.dat) — Non-isometric isospectral genus-8 pair via Buser/Sunada $\mathrm{PSL}(2,7)$ Fano-plane Schreier graphs (`chart_mode = 2`, $\lambda \in [0.2, 1.5]$).
+- [examples/bolza_input.dat](examples/bolza_input.dat) — Genus-2 Bolza surface ($\lambda \in [0, 20]$).
+- [examples/klein_quartic_input.dat](examples/klein_quartic_input.dat) — Genus-3 Klein quartic ($K_4$ pants decomposition, `chart_mode = 2`, $\lambda \in [0, 25]$).
+- [examples/bring_input.dat](examples/bring_input.dat) — Genus-4 Bring's surface (triangular prism decomposition, `chart_mode = 2`, $\lambda \in [0, 15]$).
+- [examples/buser_g8_s1_input.dat](examples/buser_g8_s1_input.dat) and [examples/buser_g8_s2_input.dat](examples/buser_g8_s2_input.dat) — Non-isometric isospectral genus-8 pair via Buser/Sunada $\mathrm{PSL}(2,7)$ Fano-plane Schreier graphs (`chart_mode = 2`, $\lambda \in [0.2, 1.5]$).
 
 #### Genus-2 Dumbbell (self-glued handles)
 

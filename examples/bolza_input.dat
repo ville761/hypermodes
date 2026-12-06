@@ -1,6 +1,6 @@
 ! Sample input namelist for the genus-2 Bolza surface (symmetric legacy fast path).
 ! Copy to input.dat in a working directory and run ./hypermodes.
-! Set lam1 = 120.0 (with e.g. N = 60, nb1 = 34) to cover the full reference list in test/bolza_eigen.dat.
+! Set lam1 = 120.0 (with e.g. N = 60, nb1 = 34) to cover the full reference list in examples/bolza_eigen.dat.
 &input
 task = 1
 ell1 = 4.89690489535615158001061982727174

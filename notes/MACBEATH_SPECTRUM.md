@@ -14,14 +14,14 @@ Derived from the Hurwitz quotient $\Delta^+(2,3,7) \twoheadrightarrow \operatorn
   $$\cosh(\tau_0 \ell) = \frac{3 + 2\cos(\pi/7) + 4\cos(2\pi/7)}{1 + 2\cos(\pi/7) + 4\cos(2\pi/7)}, \qquad \tau_0 = 0.1455795366523525\ldots$$
   - `twist(c) = -0.1455795366523525` on cuffs `1, 2, 3, 4, 7, 8, 16, 17, 18`
   - `twist(c) = 0.0` on cuffs `5, 6, 9, 10, 11, 12, 13, 14, 15`
-- **Pants connectivity** (`chart_mode = 2`, 12 pairs of pants, 6 paired charts; sample file [macbeath_g7_input.dat](file:///Users/ville.uski/devel/hypermodes/test/macbeath_g7_input.dat)):
+- **Pants connectivity** (`chart_mode = 2`, 12 pairs of pants, 6 paired charts; sample file [macbeath_g7_input.dat](file:///Users/ville.uski/devel/hypermodes/examples/macbeath_g7_input.dat)):
   `[1,2,11], [1,10,3], [2,4,9], [3,5,7], [4,8,6], [5,13,9], [6,10,15], [7,12,16], [8,17,14], [11,12,14], [13,17,18], [15,18,16]`.
 
 ---
 
 ## Computation Pipeline
 
-1. **Initial scan ([macbeath_g7_input.dat](file:///Users/ville.uski/devel/hypermodes/test/macbeath_g7_input.dat)):** `task = 1`, `N = 32`, `nb1 = 26`, `nr = 10`, $\lambda \in [0.0, 20.0]$, `dlam1 = 0.01`, `dlam2 = 0.15`, `nsig = 18`, `nbi = 12`, `rtol = atol = 1.0e-13` — completed in **`237.99 s`** (`1294` scan rows in `sig.000`, `15` refined eigenvalues in `eig.000`).
+1. **Initial scan ([macbeath_g7_input.dat](file:///Users/ville.uski/devel/hypermodes/examples/macbeath_g7_input.dat)):** `task = 1`, `N = 32`, `nb1 = 26`, `nr = 10`, $\lambda \in [0.0, 20.0]$, `dlam1 = 0.01`, `dlam2 = 0.15`, `nsig = 18`, `nbi = 12`, `rtol = atol = 1.0e-13` — completed in **`237.99 s`** (`1294` scan rows in `sig.000`, `15` refined eigenvalues in `eig.000`).
 2. **Refinement 1:** `task = 3`, `N = 40`, `nb1 = 32`, `nbi = 18`, `dlam1 = 1.0e-4` — completed in **`110.06 s`**.
 3. **Refinement 2:** `task = 3`, `N = 46`, `nb1 = 36`, `nbi = 18`, `dlam1 = 1.0e-5` — completed in **`154.66 s`**.
 

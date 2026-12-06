@@ -7,7 +7,7 @@ import unittest
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 HYPERMODES_BIN = Path(os.environ.get("HYPERMODES_BIN", REPO_ROOT / "hypermodes"))
-REF_PATH = REPO_ROOT / "test" / "bring_eigen.dat"
+REF_PATH = REPO_ROOT / "examples" / "bring_eigen.dat"
 
 
 def parse_float_tokens(line):

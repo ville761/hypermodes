@@ -1,6 +1,6 @@
 ! Sample input namelist for the genus-3 Klein quartic surface (K_4 pants decomposition, Option B paired charts).
 ! Copy to input.dat in a working directory and run ./hypermodes.
-! Set lam1 = 98.0 to reproduce all 28 distinct eigenvalues (total multiplicity 197) in test/klein_quartic_eigen.dat.
+! Set lam1 = 98.0 to reproduce all 28 distinct eigenvalues (total multiplicity 197) in examples/klein_quartic_eigen.dat.
 &input
 task = 1
 genus = 3

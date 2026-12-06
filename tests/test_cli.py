@@ -623,7 +623,7 @@ atol = 1.0e-12
 
     def test_buser_genus8_isospectral_pair(self):
         def load_geom(filename):
-            lines = (REPO_ROOT / "test" / filename).read_text().splitlines()
+            lines = (REPO_ROOT / "examples" / filename).read_text().splitlines()
             return "\n".join(
                 ln for ln in lines
                 if ln.startswith(("genus =", "chart_mode =", "ell(", "twist(", "pants("))

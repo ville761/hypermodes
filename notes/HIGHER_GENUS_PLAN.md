@@ -9,7 +9,7 @@ This document defines the multi-phase implementation plan for generalizing `hype
 - **Scope**: Support arbitrary closed hyperbolic surfaces $\Sigma_g$ ($g \ge 2$, area $4\pi(g-1)$) decomposed into $P = 2g - 2$ pairs of pants glued along $C = 3g - 3$ simple closed geodesics (any connected 3-regular pants multigraph).
 - **Algorithms Preserved**: Retain the subspace-angle eigenvalue criterion (`subspace_svd`), piecewise Gauss–Legendre seam quadrature, Green's formula eigenfunction normalization (`task = 2, 5`), a posteriori quasimode error estimates (`task = 4`), safeguarded parabolic minimum refinement, and OpenMP dynamic parallelism across `task1`–`task4`.
 - **Backward Compatibility & Legacy Fast Path**: Keep existing genus-2 namelists (`ell1`, `ell2`, `ell3`, `t1`, `t2`, `t3` without higher-genus inputs) routed to the legacy 1-chart theta path (`chart_mode = 0`), preserving 4-sector discrete symmetry (`get_num_sectors() = 2` or `4`) and the existing speedup.
-- **Validation**: Verify every milestone with automated unit tests ([tests/test_unit.f90](tests/test_unit.f90)), CLI integration tests ([tests/test_cli.py](tests/test_cli.py)), a genus-2 dumbbell vs. isometric theta check, and an opt-in genus-3 Klein quartic benchmark against [test/klein_quartic_eigen.dat](test/klein_quartic_eigen.dat).
+- **Validation**: Verify every milestone with automated unit tests ([tests/test_unit.f90](tests/test_unit.f90)), CLI integration tests ([tests/test_cli.py](tests/test_cli.py)), a genus-2 dumbbell vs. isometric theta check, and an opt-in genus-3 Klein quartic benchmark against [examples/klein_quartic_eigen.dat](examples/klein_quartic_eigen.dat).
 
 ---
 
@@ -104,7 +104,7 @@ Dispatch rule in [main.f90](main.f90):
 ---
 
 ### Phase 3: Option B Paired-Pants Charts (`chart_mode = 2`) & Genus-3 Klein Quartic Validation
-**Goal**: Halve chart count on bridgeless/matchable pairs via orientation-preserving paired cylinders (~$8\times$ smaller dense QR/SVD work at $g=3$), validate on the Klein quartic, and wire the opt-in `make test-klein` check using [test/klein_quartic_eigen.dat](test/klein_quartic_eigen.dat).
+**Goal**: Halve chart count on bridgeless/matchable pairs via orientation-preserving paired cylinders (~$8\times$ smaller dense QR/SVD work at $g=3$), validate on the Klein quartic, and wire the opt-in `make test-klein` check using [examples/klein_quartic_eigen.dat](examples/klein_quartic_eigen.dat).
 
 1. **Option B Paired Charts ([surface.f90](surface.f90))**:
    - Greedy maximum-length matching of non-self-loop cuffs (`pants1 /= pants2`) into paired charts (`is_paired = .true.`, `paired_cuff = c`), falling back to Option A for any remaining unmatched/bridge pants.
@@ -112,13 +112,13 @@ Dispatch rule in [main.f90](main.f90):
 2. **Unit & CLI Verification ([tests/test_unit.f90](tests/test_unit.f90), [tests/test_cli.py](tests/test_cli.py))**:
    - Verify `chart_mode = 2` matches `chart_mode = 1` and legacy mode on Bolza (`< 1e-10`) and Dumbbell (`< 1e-7`).
    - Add fast Klein quartic ($g = 3$) smoke test in [tests/test_cli.py](tests/test_cli.py): `chart_mode = 2` scan over `[2.4, 3.0]` (`N = 24, nb1 = 16, nr = 10, nsig = 10`) verifying $\lambda_1 \approx 2.67793$ (`delta = 2e-4`) with **exact multiplicity 8** (`sigs(1:8) < 1e-4`, `sigs(9) > 0.05`), plus `chart_mode = 1` single-point cross-check at $\lambda_1$.
-3. **Opt-In Klein Quartic Spectrum Suite ([tests/klein_reference_check.py](tests/klein_reference_check.py), [Makefile](Makefile), [test/klein_quartic_eigen.dat](test/klein_quartic_eigen.dat))**:
+3. **Opt-In Klein Quartic Spectrum Suite ([tests/klein_reference_check.py](tests/klein_reference_check.py), [Makefile](Makefile), [examples/klein_quartic_eigen.dat](examples/klein_quartic_eigen.dat))**:
    - Add `tests/klein_reference_check.py` (modeled on [tests/bolza_reference_check.py](tests/bolza_reference_check.py), outside `test_*.py` so `make test` remains fast) wired to `make test-klein`.
-   - Note on [test/klein_quartic_eigen.dat](test/klein_quartic_eigen.dat): contains **28 distinct nonzero eigenvalues** (multiplicities `6..8`, summing to **197 eigenfunctions**, up to `96.8869`) from Joseph (2021), `arXiv:2108.11825`.
+   - Note on [examples/klein_quartic_eigen.dat](examples/klein_quartic_eigen.dat): contains **28 distinct nonzero eigenvalues** (multiplicities `6..8`, summing to **197 eigenfunctions**, up to `96.8869`) from Joseph (2021), `arXiv:2108.11825`.
    - Calibration considerations to handle in `klein_reference_check.py`:
      - Joseph (2021)'s FEM values systematically undershoot exact eigenvalues by $\sim 4\times 10^{-4}$ to $10^{-3}$ (e.g. `2.6767` vs. exact `~2.67793`).
      - Entries #16 (`57.7794`, mult `8`) and #17 (`57.8082`, mult `7`) are separated by only `0.0288` (`4.98e-4` relative), requiring `dlam1 <= 0.001`, small `dlam2` (e.g. `0.08`–`0.10`), `nsig >= 10` (`nsig = 12`), and sufficient `N`/`nb1` up to $\lambda \approx 97$.
-4. **Gate & Atomic Commit 3**: `make test`, `make test-bolza`, and `make test-klein` all pass; commit `surface.f90`, `Makefile`, `tests/test_unit.f90`, `tests/test_cli.py`, `tests/klein_reference_check.py`, `test/klein_quartic_eigen.dat`.
+4. **Gate & Atomic Commit 3**: `make test`, `make test-bolza`, and `make test-klein` all pass; commit `surface.f90`, `Makefile`, `tests/test_unit.f90`, `tests/test_cli.py`, `tests/klein_reference_check.py`, `examples/klein_quartic_eigen.dat`.
 
 ---
 
@@ -164,7 +164,7 @@ Cutting two symmetric $(1,1)$-tori along orthogonal simple closed geodesics of l
 ```
 
 ### 5.2 Genus-3 Klein Quartic ($K_4$ Tetrahedral Marking)
-Using [test/klein_quartic_eigen.dat](test/klein_quartic_eigen.dat) (28 eigenvalues up to `96.8869`, multiplicities `6..8`, first nonzero $\lambda_1 \approx 2.67793$ with multiplicity $8$):
+Using [examples/klein_quartic_eigen.dat](examples/klein_quartic_eigen.dat) (28 eigenvalues up to `96.8869`, multiplicities `6..8`, first nonzero $\lambda_1 \approx 2.67793$ with multiplicity $8$):
 - Cuffs: `ell(1:6) = 3.93594624883033` ($8\operatorname{arcosh}(\tfrac{3}{2} - 2\sin^2\frac{\pi}{7})$), `twist(1:6) = 0.375` ($\tfrac{3}{8}$ in the front-to-front marking).
 - Connectivity (`cuffs 1..6` = edges `12, 13, 14, 23, 24, 34` in CCW vertex order):
 

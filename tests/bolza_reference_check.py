@@ -7,7 +7,7 @@ import unittest
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 HYPERMODES_BIN = Path(os.environ.get("HYPERMODES_BIN", REPO_ROOT / "hypermodes"))
-BOLZA_REF_FILE = REPO_ROOT / "test" / "bolza_eigen.dat"
+BOLZA_REF_FILE = REPO_ROOT / "examples" / "bolza_eigen.dat"
 
 BOLZA_INPUT = """&input
 task = 1
