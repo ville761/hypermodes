@@ -754,6 +754,10 @@ select:focus, input:focus, textarea:focus {
   display: block;
 }
 
+#sigCanvas {
+  cursor: crosshair;
+}
+
 .topo-wrap {
   display: flex;
   flex-direction: column;

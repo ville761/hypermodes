@@ -26,6 +26,7 @@ const state = {
   psiRecenter: { u: 0, v: 0 },
   domainView: { scale: 1, ox: 0, oy: 0, dragging: false, lx: 0, ly: 0 },
   psiView: { scale: 1, ox: 0, oy: 0, dragging: false, lx: 0, ly: 0 },
+  sigWindow: { lmin: null, lmax: null, dragging: false, dragStartX: 0, dragCurX: 0, hoverLam: null, hoverSig: null },
   hoverHighlight: null, // { type: "cuff"|"pants", id: number }
   browsePath: "",
   referenceSpectra: [],
@@ -395,8 +396,10 @@ function setupControls() {
   });
   $("btnExportCsv").addEventListener("click", exportEigenvaluesCsv);
   $("btnExportSigPng").addEventListener("click", () => exportCanvasPng("sigCanvas", "sigma_scan.png"));
-  $("sigCanvas").addEventListener("mousemove", onSigHover);
-  $("sigCanvas").addEventListener("click", onSigClick);
+  $("sigLamMin").addEventListener("change", applySigInputs);
+  $("sigLamMax").addEventListener("change", applySigInputs);
+  $("btnResetSigZoom").addEventListener("click", resetSigWindow);
+  setupSigCanvasInteractions();
 
   // Spectral Determinant Controls
   $("detSourceSelect").addEventListener("change", onDetSourceChange);
@@ -1045,6 +1048,9 @@ function renderConsoleLog() {
 
 function applyResults(res) {
   state.results = res;
+  state.sigWindow.lmin = null;
+  state.sigWindow.lmax = null;
+  syncSigRangeInputs();
   if (res.work_dir) state.activeWorkDir = res.work_dir;
   if (res.surface_model) state.surfaceModel = res.surface_model;
   updateAccordionSummaries();
@@ -1250,6 +1256,176 @@ function fitCanvas(canvas) {
   return { ctx, w, h };
 }
 
+const SIG_PAD = { l: 54, r: 18, t: 20, b: 34 };
+
+function getSigFullRange() {
+  const rows = state.results.sig?.rows || [];
+  if (!rows.length) return null;
+  let lmin = rows[0].lambda, lmax = rows[0].lambda;
+  for (let i = 1; i < rows.length; i++) {
+    const l = rows[i].lambda;
+    if (l < lmin) lmin = l;
+    if (l > lmax) lmax = l;
+  }
+  return { lmin, lmax };
+}
+
+function getSigActiveRange() {
+  const full = getSigFullRange();
+  if (!full) return null;
+  const lo = state.sigWindow.lmin != null ? Math.max(full.lmin, state.sigWindow.lmin) : full.lmin;
+  const hi = state.sigWindow.lmax != null ? Math.min(full.lmax, state.sigWindow.lmax) : full.lmax;
+  if (!(hi > lo)) return full;
+  return { lmin: lo, lmax: hi, full };
+}
+
+function syncSigRangeInputs() {
+  const range = getSigActiveRange();
+  const inMin = $("sigLamMin");
+  const inMax = $("sigLamMax");
+  if (!inMin || !inMax) return;
+  if (!range) {
+    inMin.value = "";
+    inMax.value = "";
+    return;
+  }
+  const span = range.lmax - range.lmin;
+  const dec = span < 0.05 ? 4 : (span < 0.5 ? 3 : (span < 5 ? 2 : 1));
+  inMin.value = Number(range.lmin.toFixed(dec));
+  inMax.value = Number(range.lmax.toFixed(dec));
+}
+
+function setSigWindow(lo, hi) {
+  const full = getSigFullRange();
+  if (!full) return;
+  const clampedLo = Math.max(full.lmin, Math.min(lo, hi));
+  const clampedHi = Math.min(full.lmax, Math.max(lo, hi));
+  if (clampedHi - clampedLo <= 1e-9) return;
+  if (clampedLo <= full.lmin + 1e-9 && clampedHi >= full.lmax - 1e-9) {
+    state.sigWindow.lmin = null;
+    state.sigWindow.lmax = null;
+  } else {
+    state.sigWindow.lmin = clampedLo;
+    state.sigWindow.lmax = clampedHi;
+  }
+  syncSigRangeInputs();
+  drawSigPlot();
+}
+
+function resetSigWindow() {
+  state.sigWindow.lmin = null;
+  state.sigWindow.lmax = null;
+  syncSigRangeInputs();
+  drawSigPlot();
+}
+
+function applySigInputs() {
+  const full = getSigFullRange();
+  if (!full) return;
+  const lo = parseFloatOrNull($("sigLamMin").value);
+  const hi = parseFloatOrNull($("sigLamMax").value);
+  if (lo === null && hi === null) {
+    resetSigWindow();
+    return;
+  }
+  const effLo = lo !== null ? lo : full.lmin;
+  const effHi = hi !== null ? hi : full.lmax;
+  if (!(effHi > effLo)) {
+    showToast("λ max must be greater than λ min.", "warn");
+    syncSigRangeInputs();
+    return;
+  }
+  setSigWindow(effLo, effHi);
+}
+
+function setupSigCanvasInteractions() {
+  const canvas = $("sigCanvas");
+  const sw = state.sigWindow;
+
+  const clientXToLambda = (clientX) => {
+    const range = getSigActiveRange();
+    if (!range) return null;
+    const rect = canvas.getBoundingClientRect();
+    const pw = Math.max(1, rect.width - SIG_PAD.l - SIG_PAD.r);
+    const mx = Math.max(SIG_PAD.l, Math.min(rect.width - SIG_PAD.r, clientX - rect.left));
+    return range.lmin + ((mx - SIG_PAD.l) / pw) * (range.lmax - range.lmin);
+  };
+
+  canvas.addEventListener("mousedown", (e) => {
+    if (e.button !== 0 || !getSigActiveRange()) return;
+    const rect = canvas.getBoundingClientRect();
+    const mx = e.clientX - rect.left;
+    if (mx < SIG_PAD.l || mx > rect.width - SIG_PAD.r) return;
+    sw.dragging = true;
+    sw.dragStartX = mx;
+    sw.dragCurX = mx;
+  });
+
+  window.addEventListener("mousemove", (e) => {
+    if (!sw.dragging) return;
+    const rect = canvas.getBoundingClientRect();
+    sw.dragCurX = Math.max(SIG_PAD.l, Math.min(rect.width - SIG_PAD.r, e.clientX - rect.left));
+    const l1 = clientXToLambda(rect.left + sw.dragStartX);
+    const l2 = clientXToLambda(rect.left + sw.dragCurX);
+    if (l1 != null && l2 != null) {
+      $("sigHoverInfo").textContent = `Zoom window: λ ∈ [${Math.min(l1, l2).toFixed(4)}, ${Math.max(l1, l2).toFixed(4)}]`;
+    }
+    drawSigPlot();
+  });
+
+  window.addEventListener("mouseup", (e) => {
+    if (!sw.dragging) return;
+    sw.dragging = false;
+    const rect = canvas.getBoundingClientRect();
+    const dx = Math.abs(sw.dragCurX - sw.dragStartX);
+    if (dx >= 6) {
+      const l1 = clientXToLambda(rect.left + sw.dragStartX);
+      const l2 = clientXToLambda(rect.left + sw.dragCurX);
+      if (l1 != null && l2 != null && Math.abs(l2 - l1) > 1e-7) {
+        setSigWindow(l1, l2);
+        return;
+      }
+    } else if (e.target === canvas) {
+      // Short click copies nearest dip λ to Eigenfunction Plotter
+      const best = getSigNearest(e);
+      if (best) {
+        $("psiLambdaInput").value = best.lambda.toFixed(8);
+        showToast(`Copied λ = ${best.lambda.toFixed(6)} to Eigenfunction Plotter.`, "ok");
+      }
+    }
+    drawSigPlot();
+  });
+
+  canvas.addEventListener("mousemove", (e) => {
+    if (sw.dragging) return;
+    onSigHover(e);
+  });
+
+  canvas.addEventListener("mouseleave", () => {
+    if (sw.hoverLam !== null) {
+      sw.hoverLam = null;
+      sw.hoverSig = null;
+      drawSigPlot();
+    }
+  });
+
+  canvas.addEventListener("dblclick", () => {
+    resetSigWindow();
+  });
+
+  canvas.addEventListener("wheel", (e) => {
+    const range = getSigActiveRange();
+    if (!range) return;
+    e.preventDefault();
+    const center = clientXToLambda(e.clientX);
+    if (center == null) return;
+    const factor = e.deltaY < 0 ? 0.78 : 1 / 0.78;
+    const newLo = center - (center - range.lmin) * factor;
+    const newHi = center + (range.lmax - center) * factor;
+    setSigWindow(newLo, newHi);
+  }, { passive: false });
+}
+
 function drawSigPlot() {
   const canvas = $("sigCanvas");
   const { ctx, w, h } = fitCanvas(canvas);
@@ -1264,38 +1440,54 @@ function drawSigPlot() {
     return;
   }
 
-  const pad = { l: 54, r: 18, t: 20, b: 34 };
+  const range = getSigActiveRange();
+  const lmin = range.lmin, lmax = range.lmax;
+  const pad = SIG_PAD;
   const pw = w - pad.l - pad.r;
   const ph = h - pad.t - pad.b;
 
-  const lams = rows.map((r) => r.lambda);
-  const s1s = rows.map((r) => Math.max(1e-16, r.sigmas[0] || 1e-16));
-  const lmin = Math.min(...lams), lmax = Math.max(...lams);
-  const logs = s1s.map((v) => Math.log10(v));
-  const ymin = Math.floor(Math.min(...logs, -6));
+  // Include 1 neighbor outside each edge so curve connects smoothly to plot borders
+  let firstIdx = 0;
+  while (firstIdx < rows.length - 1 && rows[firstIdx + 1].lambda < lmin) firstIdx++;
+  let lastIdx = rows.length - 1;
+  while (lastIdx > firstIdx && rows[lastIdx - 1].lambda > lmax) lastIdx--;
+  const visibleRows = rows.slice(firstIdx, lastIdx + 1);
+
+  const logs = visibleRows.map((r) => Math.log10(Math.max(1e-16, r.sigmas[0] || 1e-16)));
+  const ymin = Math.floor(Math.min(...logs, -4));
   const ymax = Math.ceil(Math.max(...logs, 0));
 
   const xPx = (l) => pad.l + ((l - lmin) / (lmax - lmin || 1)) * pw;
   const yPx = (lg) => pad.t + ((ymax - lg) / (ymax - ymin || 1)) * ph;
 
+  // Horizontal log grid
   ctx.strokeStyle = "#1e293b";
   ctx.lineWidth = 1;
   ctx.fillStyle = "#94a3b8";
   ctx.font = "10.5px monospace";
   ctx.textAlign = "right";
-  for (let y = ymin; y <= ymax; y += 2) {
+  const yStep = (ymax - ymin) > 10 ? 2 : 1;
+  for (let y = ymin; y <= ymax; y += yStep) {
     const py = yPx(y);
     ctx.beginPath(); ctx.moveTo(pad.l, py); ctx.lineTo(w - pad.r, py); ctx.stroke();
     ctx.fillText(`1e${y}`, pad.l - 6, py + 3);
   }
 
-  // Eigenvalue vertical markers
-  ctx.strokeStyle = "rgba(34, 197, 94, 0.35)";
+  // Clipped plot region
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(pad.l, pad.t, pw, ph);
+  ctx.clip();
+
+  // Eigenvalue vertical markers inside active window
+  ctx.strokeStyle = "rgba(34, 197, 94, 0.38)";
   (state.results.eigenvalues || []).forEach((ev) => {
+    if (ev.lambda < lmin || ev.lambda > lmax) return;
     const px = xPx(ev.lambda);
     ctx.beginPath(); ctx.moveTo(px, pad.t); ctx.lineTo(px, h - pad.b); ctx.stroke();
   });
 
+  // sig0 threshold line
   const sig0 = state.config?.sig0 ?? 0.1;
   if (sig0 > 0) {
     const py = yPx(Math.log10(sig0));
@@ -1305,48 +1497,79 @@ function drawSigPlot() {
     ctx.setLineDash([]);
   }
 
+  // Curve
   ctx.beginPath();
-  rows.forEach((r, i) => {
+  visibleRows.forEach((r, i) => {
     const px = xPx(r.lambda);
     const py = yPx(logs[i]);
     if (i === 0) ctx.moveTo(px, py);
     else ctx.lineTo(px, py);
   });
   ctx.strokeStyle = "#3b82f6";
-  ctx.lineWidth = 1.7;
+  ctx.lineWidth = 1.75;
   ctx.stroke();
 
+  // Hover crosshair dot
+  const sw = state.sigWindow;
+  if (!sw.dragging && sw.hoverLam != null && sw.hoverLam >= lmin && sw.hoverLam <= lmax && sw.hoverSig != null) {
+    const hx = xPx(sw.hoverLam);
+    const hy = yPx(Math.log10(Math.max(1e-16, sw.hoverSig)));
+    ctx.strokeStyle = "rgba(148, 163, 184, 0.35)";
+    ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(hx, pad.t); ctx.lineTo(hx, h - pad.b); ctx.stroke();
+    ctx.beginPath(); ctx.arc(hx, hy, 3.8, 0, Math.PI * 2);
+    ctx.fillStyle = "#60a5fa";
+    ctx.fill();
+    ctx.strokeStyle = "#080c12";
+    ctx.lineWidth = 1.3;
+    ctx.stroke();
+  }
+
+  // Active drag-zoom brush overlay
+  if (sw.dragging) {
+    const x1 = Math.min(sw.dragStartX, sw.dragCurX);
+    const x2 = Math.max(sw.dragStartX, sw.dragCurX);
+    ctx.fillStyle = "rgba(59, 130, 246, 0.18)";
+    ctx.fillRect(x1, pad.t, x2 - x1, ph);
+    ctx.strokeStyle = "rgba(96, 165, 250, 0.85)";
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.moveTo(x1, pad.t); ctx.lineTo(x1, h - pad.b);
+    ctx.moveTo(x2, pad.t); ctx.lineTo(x2, h - pad.b);
+    ctx.stroke();
+  }
+
+  ctx.restore();
+
+  // X axis labels with adaptive decimal precision
+  const span = lmax - lmin;
+  const xDec = span < 0.05 ? 4 : (span < 0.5 ? 3 : (span < 5 ? 2 : 1));
   ctx.fillStyle = "#94a3b8";
   ctx.textAlign = "center";
   for (let k = 0; k <= 5; k++) {
-    const lv = lmin + (k / 5) * (lmax - lmin);
-    ctx.fillText(lv.toFixed(1), xPx(lv), h - 10);
+    const lv = lmin + (k / 5) * span;
+    ctx.fillText(lv.toFixed(xDec), xPx(lv), h - 10);
   }
 }
 
 function getSigNearest(e) {
   const rows = state.results.sig?.rows || [];
-  if (!rows.length) return null;
+  const range = getSigActiveRange();
+  if (!rows.length || !range) return null;
   const rect = $("sigCanvas").getBoundingClientRect();
   const mx = e.clientX - rect.left;
-  const padL = 54, padR = 18;
-  const pw = rect.width - padL - padR;
-  const lmin = rows[0].lambda, lmax = rows[rows.length - 1].lambda;
-  const targetL = lmin + ((mx - padL) / (pw || 1)) * (lmax - lmin);
+  const pw = Math.max(1, rect.width - SIG_PAD.l - SIG_PAD.r);
+  const targetL = range.lmin + ((mx - SIG_PAD.l) / pw) * (range.lmax - range.lmin);
   return rows.reduce((a, b) => (Math.abs(b.lambda - targetL) < Math.abs(a.lambda - targetL) ? b : a));
 }
 
 function onSigHover(e) {
   const best = getSigNearest(e);
   if (!best) return;
+  state.sigWindow.hoverLam = best.lambda;
+  state.sigWindow.hoverSig = best.sigmas[0] ?? 0;
   $("sigHoverInfo").textContent = `λ = ${best.lambda.toFixed(6)} · σ₁ = ${(best.sigmas[0] ?? 0).toExponential(4)}`;
-}
-
-function onSigClick(e) {
-  const best = getSigNearest(e);
-  if (!best) return;
-  $("psiLambdaInput").value = best.lambda.toFixed(8);
-  showToast(`Copied λ = ${best.lambda.toFixed(6)} to Eigenfunction Plotter.`, "ok");
+  drawSigPlot();
 }
 
 /* ---------------- Eigenfunction Plotter (Full Poincare Disk Tiling + UHP) ---------------- */

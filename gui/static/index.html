@@ -380,9 +380,16 @@
             <div class="viz-header">
               <div>
                 <h4>Singular Value Scan σ₁(λ)</h4>
-                <span class="muted" id="sigHoverInfo">Hover curve to inspect (λ, σ₁) · click a dip to copy λ to plotter</span>
+                <span class="muted" id="sigHoverInfo">Drag to zoom λ window · wheel to zoom · click a dip to copy λ</span>
               </div>
               <div class="viz-actions">
+                <label class="inline-mini">
+                  <span>λ</span>
+                  <input type="number" id="sigLamMin" step="any" placeholder="min" style="width: 74px;" title="Minimum λ in plot window" />
+                  <span>–</span>
+                  <input type="number" id="sigLamMax" step="any" placeholder="max" style="width: 74px;" title="Maximum λ in plot window" />
+                </label>
+                <button class="btn btn-xs btn-secondary" id="btnResetSigZoom" title="Reset to full λ range (or double-click plot)">Full</button>
                 <button class="btn btn-xs btn-secondary" id="btnExportSigPng">PNG</button>
                 <button class="btn btn-xs btn-secondary btn-expand" data-expand="cardSigPlot" title="Expand / Restore">⤢</button>
               </div>
