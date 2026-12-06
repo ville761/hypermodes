@@ -56,6 +56,7 @@ program emodes
   character(len=200) :: iomsg_buf
   character(len=512) :: input_file
   character(len=3) :: cid
+  logical :: show_help
   ! input parameters
   namelist /input/ell1,ell2,ell3,t1,t2,t3,N,lam0,lam1,dlam1,dlam2,nb1,ouf, &
     nsig,bisec,nbi,sig0,ouf2,nr,rtol,atol,dl,task,tans, &
@@ -155,16 +156,14 @@ program emodes
 
   input_file = 'input.dat'
   explicit_input = .false.
-  nargs = command_argument_count()
-  if(nargs > 1) then
-    call fatal_error('Error in main: Expected at most one command-line argument (input filename).')
-  end if
-  if(nargs == 1) then
-    call get_command_argument(1, input_file, length=arg_len, status=arg_stat)
-    if(arg_stat /= 0 .or. arg_len <= 0 .or. arg_len > len(input_file)) then
-      call fatal_error('Error in main: Invalid or overly long input filename argument.')
-    end if
-    explicit_input = .true.
+  show_help = .false.
+  call walk_cli_args(input_file, explicit_input, show_help, apply=.false.)
+  if(show_help) then
+    call print_cli_help()
+#if MPI==1
+    call MPI_finalize(ierr)
+#endif
+    stop
   end if
 
   ! read possible other values, if the input file exists
@@ -184,6 +183,7 @@ program emodes
     end if
     close(98)
   end if
+  call walk_cli_args(input_file, explicit_input, show_help, apply=.true.)
   if(N < 0 .or. nb1 < 2 .or. nr < 2) then
     call fatal_error('Error in input.dat: Invalid N (< 0), nb1 (< 2), or nr (< 2).')
   end if
@@ -353,4 +353,264 @@ program emodes
   call MPI_finalize(ierr)
 #endif
   stop
+
+contains
+
+  pure function normalize_opt_name(raw) result(norm)
+    character(len=*), intent(in) :: raw
+    character(len=len(raw)) :: norm
+    integer :: k, ic
+    do k = 1, len(raw)
+      ic = iachar(raw(k:k))
+      if(ic >= iachar('A') .and. ic <= iachar('Z')) then
+        norm(k:k) = achar(ic + 32)
+      else if(raw(k:k) == '_') then
+        norm(k:k) = '-'
+      else
+        norm(k:k) = raw(k:k)
+      end if
+    end do
+  end function normalize_opt_name
+
+  pure function to_lower_str(raw) result(low)
+    character(len=*), intent(in) :: raw
+    character(len=len(raw)) :: low
+    integer :: k, ic
+    do k = 1, len(raw)
+      ic = iachar(raw(k:k))
+      if(ic >= iachar('A') .and. ic <= iachar('Z')) then
+        low(k:k) = achar(ic + 32)
+      else
+        low(k:k) = raw(k:k)
+      end if
+    end do
+  end function to_lower_str
+
+  subroutine parse_int_opt(flag, val, out_val)
+    character(len=*), intent(in) :: flag, val
+    integer, intent(out) :: out_val
+    character(len=512) :: s
+    integer :: k, nch, start_idx, ios
+
+    s = adjustl(val)
+    nch = len_trim(s)
+    if(nch == 0) call fatal_error('Error in main: Empty integer value for ' // trim(flag) // '.')
+    start_idx = 1
+    if(s(1:1) == '+' .or. s(1:1) == '-') start_idx = 2
+    if(start_idx > nch) call fatal_error('Error in main: Invalid integer "' // trim(val) // '" for ' // trim(flag) // '.')
+    do k = start_idx, nch
+      if(s(k:k) < '0' .or. s(k:k) > '9') then
+        call fatal_error('Error in main: Invalid integer "' // trim(val) // '" for ' // trim(flag) // '.')
+      end if
+    end do
+    read(s(1:nch), *, iostat=ios) out_val
+    if(ios /= 0) call fatal_error('Error in main: Failed parsing integer "' // trim(val) // '" for ' // trim(flag) // '.')
+  end subroutine parse_int_opt
+
+  subroutine parse_real_opt(flag, val, out_val)
+    character(len=*), intent(in) :: flag, val
+    real(WP), intent(out) :: out_val
+    character(len=512) :: s
+    integer :: ios
+
+    s = adjustl(val)
+    if(len_trim(s) == 0 .or. index(trim(s), ',') > 0 .or. index(trim(s), '/') > 0) then
+      call fatal_error('Error in main: Invalid real value "' // trim(val) // '" for ' // trim(flag) // '.')
+    end if
+    read(s, *, iostat=ios) out_val
+    if(ios /= 0) then
+      call fatal_error('Error in main: Invalid real value "' // trim(val) // '" for ' // trim(flag) // '.')
+    end if
+  end subroutine parse_real_opt
+
+  subroutine parse_bool_opt(flag, val, out_val)
+    character(len=*), intent(in) :: flag, val
+    logical, intent(out) :: out_val
+    character(len=32) :: s
+
+    s = to_lower_str(adjustl(val))
+    select case(trim(s))
+      case('true', '.true.', 't', '1', 'yes')
+        out_val = .true.
+      case('false', '.false.', 'f', '0', 'no')
+        out_val = .false.
+      case default
+        call fatal_error('Error in main: Invalid logical value "' // trim(val) // '" for ' // trim(flag) // '.')
+    end select
+  end subroutine parse_bool_opt
+
+  subroutine handle_cli_option(flag_raw, opt_name, val, apply, matched)
+    character(len=*), intent(in) :: flag_raw, opt_name, val
+    logical, intent(in) :: apply
+    logical, intent(out) :: matched
+    integer :: tmp_i
+    real(WP) :: tmp_r
+    logical :: tmp_l
+
+    matched = .true.
+    select case(trim(opt_name))
+      case('--task')
+        call parse_int_opt(flag_raw, val, tmp_i); if(apply) task = tmp_i
+      case('--n')
+        call parse_int_opt(flag_raw, val, tmp_i); if(apply) N = tmp_i
+      case('--nb1')
+        call parse_int_opt(flag_raw, val, tmp_i); if(apply) nb1 = tmp_i
+      case('--nr')
+        call parse_int_opt(flag_raw, val, tmp_i); if(apply) nr = tmp_i
+      case('--nsig')
+        call parse_int_opt(flag_raw, val, tmp_i); if(apply) nsig = tmp_i
+      case('--nbi')
+        call parse_int_opt(flag_raw, val, tmp_i); if(apply) nbi = tmp_i
+      case('--genus')
+        call parse_int_opt(flag_raw, val, tmp_i); if(apply) genus = tmp_i
+      case('--chart-mode')
+        call parse_int_opt(flag_raw, val, tmp_i); if(apply) chart_mode = tmp_i
+      case('--svd-mode')
+        call parse_int_opt(flag_raw, val, tmp_i); if(apply) svd_mode = tmp_i
+      case('--lam0')
+        call parse_real_opt(flag_raw, val, tmp_r); if(apply) lam0 = tmp_r
+      case('--lam1')
+        call parse_real_opt(flag_raw, val, tmp_r); if(apply) lam1 = tmp_r
+      case('--dlam1')
+        call parse_real_opt(flag_raw, val, tmp_r); if(apply) dlam1 = tmp_r
+      case('--dlam2')
+        call parse_real_opt(flag_raw, val, tmp_r); if(apply) dlam2 = tmp_r
+      case('--sig0')
+        call parse_real_opt(flag_raw, val, tmp_r); if(apply) sig0 = tmp_r
+      case('--rtol')
+        call parse_real_opt(flag_raw, val, tmp_r); if(apply) rtol = tmp_r
+      case('--atol')
+        call parse_real_opt(flag_raw, val, tmp_r); if(apply) atol = tmp_r
+      case('--dl')
+        call parse_real_opt(flag_raw, val, tmp_r); if(apply) dl = tmp_r
+      case('--ell1')
+        call parse_real_opt(flag_raw, val, tmp_r); if(apply) ell1 = tmp_r
+      case('--ell2')
+        call parse_real_opt(flag_raw, val, tmp_r); if(apply) ell2 = tmp_r
+      case('--ell3')
+        call parse_real_opt(flag_raw, val, tmp_r); if(apply) ell3 = tmp_r
+      case('--t1')
+        call parse_real_opt(flag_raw, val, tmp_r); if(apply) t1 = tmp_r
+      case('--t2')
+        call parse_real_opt(flag_raw, val, tmp_r); if(apply) t2 = tmp_r
+      case('--t3')
+        call parse_real_opt(flag_raw, val, tmp_r); if(apply) t3 = tmp_r
+      case('--rc')
+        call parse_real_opt(flag_raw, val, tmp_r); if(apply) rc = tmp_r
+      case('--bisec')
+        call parse_bool_opt(flag_raw, val, tmp_l); if(apply) bisec = tmp_l
+      case('--tans')
+        call parse_bool_opt(flag_raw, val, tmp_l); if(apply) tans = tmp_l
+      case('--ouf')
+        if(len_trim(val) > len(ouf)) call fatal_error('Error in main: Value too long for --ouf.')
+        if(apply) ouf = trim(val)
+      case('--ouf2')
+        if(len_trim(val) > len(ouf2)) call fatal_error('Error in main: Value too long for --ouf2.')
+        if(apply) ouf2 = trim(val)
+      case('--ouf3')
+        if(len_trim(val) > len(ouf3)) call fatal_error('Error in main: Value too long for --ouf3.')
+        if(apply) ouf3 = trim(val)
+      case('--ouf4')
+        if(len_trim(val) > len(ouf4)) call fatal_error('Error in main: Value too long for --ouf4.')
+        if(apply) ouf4 = trim(val)
+      case default
+        matched = .false.
+    end select
+  end subroutine handle_cli_option
+
+  subroutine walk_cli_args(in_file, has_explicit_in, help_requested, apply)
+    character(len=*), intent(inout) :: in_file
+    logical, intent(inout) :: has_explicit_in, help_requested
+    logical, intent(in) :: apply
+
+    integer :: i, total_args, alen, astat, eq_pos
+    character(len=512) :: arg, flag_raw, opt_name, val
+    logical :: seen_pos, matched
+
+    total_args = command_argument_count()
+    seen_pos = .false.
+    i = 1
+    do while(i <= total_args)
+      call get_command_argument(i, arg, length=alen, status=astat)
+      if(astat /= 0 .or. alen <= 0 .or. alen > len(arg)) then
+        call fatal_error('Error in main: Invalid or overly long command-line argument.')
+      end if
+
+      if(trim(arg) == '-h' .or. trim(arg) == '--help') then
+        help_requested = .true.
+        return
+      end if
+
+      if(len_trim(arg) >= 2 .and. arg(1:2) == '--') then
+        eq_pos = index(arg, '=')
+        if(eq_pos > 0) then
+          flag_raw = arg(1:eq_pos-1)
+          opt_name = normalize_opt_name(trim(flag_raw))
+          val = arg(eq_pos+1:)
+          if(len_trim(val) == 0) then
+            call fatal_error('Error in main: Missing value for option: ' // trim(flag_raw))
+          end if
+          call handle_cli_option(flag_raw, opt_name, val, apply, matched)
+          if(.not. matched) then
+            call fatal_error('Error in main: Unknown command-line option: ' // trim(flag_raw))
+          end if
+          i = i + 1
+        else
+          flag_raw = trim(arg)
+          opt_name = normalize_opt_name(trim(flag_raw))
+          call handle_cli_option(flag_raw, opt_name, '0', .false., matched)
+          if(.not. matched) then
+            ! Non-numeric/non-bool flags (strings like --ouf) reject '0' in integer check?
+            ! Wait: '0' is valid for int, real, bool, and string!
+            call fatal_error('Error in main: Unknown command-line option: ' // trim(flag_raw))
+          end if
+          if(i + 1 > total_args) then
+            call fatal_error('Error in main: Missing value for option: ' // trim(flag_raw))
+          end if
+          call get_command_argument(i + 1, val, length=alen, status=astat)
+          if(astat /= 0 .or. alen <= 0 .or. alen > len(val)) then
+            call fatal_error('Error in main: Invalid or overly long value for ' // trim(flag_raw))
+          end if
+          call handle_cli_option(flag_raw, opt_name, val, apply, matched)
+          i = i + 2
+        end if
+      else if(arg(1:1) == '-') then
+        call fatal_error('Error in main: Unknown command-line option: ' // trim(arg))
+      else
+        if(seen_pos) then
+          call fatal_error('Error in main: Expected at most one positional input file argument.')
+        end if
+        if(.not. apply) then
+          in_file = trim(arg)
+          has_explicit_in = .true.
+        end if
+        seen_pos = .true.
+        i = i + 1
+      end if
+    end do
+  end subroutine walk_cli_args
+
+  subroutine print_cli_help()
+    write(*, '(A)') 'Usage: hypermodes [input_file] [--option value ...]'
+    write(*, '(A)') '  Reads Fortran &input namelist from input_file (default: input.dat),'
+    write(*, '(A)') '  then applies any CLI flag overrides (--flag val or --flag=val).'
+    write(*, '(A)') ''
+    write(*, '(A)') 'Common options:'
+    write(*, '(A)') '  --task <1..5>           Task: 1=scan, 2=eigvecs, 3=refine, 4=error, 5=plot'
+    write(*, '(A)') '  --genus <int>           Surface genus (2..20)'
+    write(*, '(A)') '  --chart-mode <0|1|2>    Chart mode: 0=auto/legacy, 1=Option A, 2=Option B'
+    write(*, '(A)') '  --svd-mode <0|1|2>      SVD backend: 0=auto, 1=dense, 2=sparse LOBPCG'
+    write(*, '(A)') '  --N <int> --nb1 <int>   Fourier cutoff N and boundary GL points nb1'
+    write(*, '(A)') '  --nr <int> --nbi <int>  Collar GL points nr and Brent refinement steps nbi'
+    write(*, '(A)') '  --lam0 <r> --lam1 <r>   Eigenvalue search interval [lam0, lam1]'
+    write(*, '(A)') '  --dlam1 <r> --dlam2 <r> Minimum and adaptive lambda step sizes'
+    write(*, '(A)') '  --nsig <int> --sig0 <r> Tracked singular values and detection threshold'
+    write(*, '(A)') '  --rtol <r> --atol <r>   Radial ODE Taylor tolerances'
+    write(*, '(A)') '  --bisec <bool> --tans <bool>  Refinement and tangential continuity flags'
+    write(*, '(A)') '  --ell1..3 <r> --t1..3 <r> --rc <r>  Genus-2 lengths, twists, collar cutoff'
+    write(*, '(A)') '  --dl <r>                Plot grid spacing (task=5)'
+    write(*, '(A)') '  --ouf/--ouf2/--ouf3/--ouf4 <name>   Output/input basenames'
+    write(*, '(A)') '  -h, --help              Show this help message and exit'
+  end subroutine print_cli_help
+
 end program emodes

@@ -734,7 +734,97 @@ atol = 1.0e-12
                 timeout=60,
             )
             self.assertNotEqual(proc_extra.returncode, 0)
-            self.assertIn("at most one command-line argument", proc_extra.stderr)
+            self.assertIn("at most one positional input file", proc_extra.stderr)
+
+    def test_cli_parameter_overrides(self):
+        base_cfg = f"""&input
+task = 1
+{BOLZA_PARAMS}
+N = 20
+nb1 = 15
+nr = 10
+lam0 = 3.0
+lam1 = 10.0
+dlam1 = 0.02
+dlam2 = 0.1
+nsig = 5
+nbi = 7
+sig0 = 0.1
+bisec = .true.
+tans = .true.
+rtol = 1.0e-12
+atol = 1.0e-12
+/
+"""
+        with tempfile.TemporaryDirectory(prefix="hypermodes_cli_ovr_") as tmpdir:
+            tmp = Path(tmpdir)
+            (tmp / "input.dat").write_text(base_cfg)
+
+            proc = subprocess.run(
+                [
+                    str(HYPERMODES_BIN),
+                    "input.dat",
+                    "--N", "30",
+                    "--nb1=18",
+                    "--lam0", "3.7",
+                    "--lam1=4.0",
+                    "--dlam1", "0.01",
+                    "--nsig", "4",
+                ],
+                cwd=tmp,
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertIn("N=30  nb1=18", proc.stdout)
+            self.assertIn("nsig=4", proc.stdout)
+            eigs = [parse_float_tokens(ln) for ln in data_lines((tmp / "eig.000").read_text())]
+            self.assertEqual(len(eigs), 1)
+            self.assertAlmostEqual(eigs[0][0], 3.83888725884306, delta=1.0e-8)
+
+            # Switch task and parameters via CLI using the discovered eig.000
+            proc_t4 = subprocess.run(
+                [str(HYPERMODES_BIN), "--task=4", "--N", "30", "--nb1", "18", "--nr", "10"],
+                cwd=tmp,
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            self.assertEqual(proc_t4.returncode, 0, proc_t4.stderr)
+            err_rows = [parse_float_tokens(ln) for ln in data_lines((tmp / "error_estimates").read_text())]
+            self.assertEqual(len(err_rows), 1)
+            self.assertTrue(all(e < 1.0e-4 for e in err_rows[0][1:4]))
+
+            # Help flag
+            proc_help = subprocess.run(
+                [str(HYPERMODES_BIN), "--help"],
+                cwd=tmp,
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            self.assertEqual(proc_help.returncode, 0, proc_help.stderr)
+            self.assertIn("--task", proc_help.stdout)
+            self.assertIn("--lam1", proc_help.stdout)
+
+            # Invalid CLI usage
+            for bad_args in [
+                ["--no-such-flag"],
+                ["--N"],
+                ["--N", "abc"],
+                ["--bisec", "maybe"],
+            ]:
+                with self.subTest(bad_args=bad_args):
+                    proc_bad = subprocess.run(
+                        [str(HYPERMODES_BIN), *bad_args],
+                        cwd=tmp,
+                        capture_output=True,
+                        text=True,
+                        timeout=30,
+                    )
+                    self.assertNotEqual(proc_bad.returncode, 0)
+                    self.assertTrue(proc_bad.stderr.strip())
 
     def test_negative_invalid_pants_topology(self):
         bad_cases = [

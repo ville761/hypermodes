@@ -90,7 +90,7 @@ This research and early development were funded by the Leverhulme grant F/00 261
 
 ## Usage
 
-`hypermodes` reads the Fortran `&input` namelist from an optional command-line filename argument (`./hypermodes [input_file]`), defaulting to `input.dat` in the working directory:
+`hypermodes` reads the Fortran `&input` namelist from an optional command-line filename argument (`./hypermodes [input_file]`), defaulting to `input.dat` in the working directory, and accepts optional `--param value` or `--param=value` CLI flags that override values from the namelist (useful for quick parameter sweeps without editing `.dat` files; run `./hypermodes --help` for the full list):
 
 ```fortran
 &input
