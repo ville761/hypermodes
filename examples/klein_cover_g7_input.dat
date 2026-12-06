@@ -2,7 +2,7 @@
 ! 12 pairs of pants, 18 cuffs, 6 paired charts. Embeds the 8-fold degenerate
 ! Klein quartic lambda_1 ~= 2.6779 eigenvalue alongside newly unlocked twisted modes.
 &input
-  task = 1,
+  task = 6,
   genus = 7,
   chart_mode = 2,
   svd_mode = 2,

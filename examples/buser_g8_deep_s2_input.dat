@@ -2,7 +2,7 @@
 ! 14 pairs of pants, 21 cuffs, 7 paired charts. Uses high-resolution N=36 and svd_mode=2
 ! to check Sunada-pair spectral coincidence into the Weyl asymptotic regime (~70 modes).
 &input
-  task = 1,
+  task = 6,
   genus = 8,
   chart_mode = 2,
   svd_mode = 2,

@@ -2,7 +2,7 @@
 ! Geometry: 3 components (areas 2*pi, 4*pi, 2*pi) joined by separating cuffs 1 & 5
 ! of length ell_pinch = 0.20 (edit ell(1) and ell(5) to sweep 0.50 -> 0.05).
 &input
-  task = 1,
+  task = 6,
   genus = 3,
   chart_mode = 2,
   svd_mode = 1,

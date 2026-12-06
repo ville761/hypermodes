@@ -4,7 +4,7 @@
 !   cosh(ell/2) = 3 + 4*cos(pi/7) + 4*cos(2*pi/7)
 !   cosh(tau_0*ell) = (3 + 2*cos(pi/7) + 4*cos(2*pi/7)) / (1 + 2*cos(pi/7) + 4*cos(2*pi/7))
 &input
-  task = 1,
+  task = 6,
   genus = 7,
   chart_mode = 2,
   svd_mode = 1,

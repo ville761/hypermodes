@@ -2,7 +2,7 @@
 ! 32 pairs of pants, 48 cuffs, 16 paired charts. Covers Bolza spectrum with 16x folding
 ! and tests sparse Block-Jacobi LOBPCG (svd_mode = 2) on high genus near lambda_1(Bolza).
 &input
-  task = 1,
+  task = 6,
   genus = 17,
   chart_mode = 2,
   svd_mode = 2,

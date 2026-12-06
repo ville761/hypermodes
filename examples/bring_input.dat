@@ -2,7 +2,7 @@
 ! Copy to input.dat in a working directory and run ./hypermodes.
 ! Set lam1 = 31.48 to reproduce all 19 distinct eigenvalues (total multiplicity 96) in examples/bring_eigen.dat.
 &input
-task = 1
+task = 6
 genus = 4
 chart_mode = 2
 ell(1:9) = 6.367650371430214, 6.367650371430214, 6.367650371430214, 4.795655030616653, 4.795655030616653, 4.795655030616653, 4.795655030616653, 4.795655030616653, 4.795655030616653

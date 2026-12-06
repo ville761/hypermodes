@@ -2,7 +2,7 @@
 ! Asymmetric cuff lengths and irrational-like twists break all discrete symmetries.
 ! Weyl prediction up to lambda = 200 yields ~398 eigenvalues for level-spacing stats.
 &input
-  task = 1,
+  task = 6,
   genus = 3,
   chart_mode = 2,
   svd_mode = 0,

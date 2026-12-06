@@ -3,7 +3,7 @@
 ! Pair with examples/buser_g8_s2_input.dat (line stabilizer action) — both yield identical Laplace spectra.
 ! Copy to input.dat in a working directory and run ./hypermodes.
 &input
-task = 1
+task = 6
 genus = 8
 chart_mode = 2
 ell(1:21) = 5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 3.6, 3.6, 3.6, 3.6, 3.6, 3.6, 3.6, 3.0, 3.0, 3.0, 3.0, 3.0, 3.0, 3.0
