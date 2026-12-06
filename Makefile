@@ -17,7 +17,7 @@ OBJS	= $(SRCDIR)/params.o $(SRCDIR)/util.o $(SRCDIR)/basis.o $(SRCDIR)/surface.o
 TEST_TARGET	= test_unit$(EXEEXT)
 TEST_OBJS	= $(SRCDIR)/params.o $(SRCDIR)/util.o $(SRCDIR)/basis.o $(SRCDIR)/surface.o $(SRCDIR)/fermi.o $(LINALG_OBJ) tests/test_harness.o tests/test_unit.o
 
-.PHONY: all test test-unit test-cli test-bolza test-klein test-bring bench clean
+.PHONY: all test test-unit test-cli test-bolza test-klein test-bring bench gui clean
 PYTHON ?= python3
 
 all:	$(OBJS)
@@ -45,6 +45,9 @@ test: test-unit test-cli
 
 bench: $(TARGET)
 	$(PYTHON) -B scripts/benchmark.py
+
+gui: $(TARGET)
+	$(PYTHON) -B gui/server.py
 
 $(SRCDIR)/%.o: $(SRCDIR)/%.f90
 	$(FC) -c $(OPT) $(MODS) $< -o $@

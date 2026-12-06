@@ -7,3 +7,4 @@ test_unit
 *.a
 __pycache__/
 *.pyc
+.gui_runs/
