@@ -41,7 +41,7 @@ integer, private :: ncom
 contains
 
 subroutine task1(ell1,ell2,ell3,t1,t2,t3,N,lam0,lam1,dlam1,dlam2,nb1,ouf,rc, &
-    nsig,bisec,nbi,sig0,ouf2,nr,rtol,atol,tans,genus,ell_arr,twist_arr,pants_arr,chart_mode,svd_mode)
+    nsig,bisec,nbi,sig0,ouf2,nr,rtol,atol,tans,genus,ell_arr,twist_arr,pants_arr,chart_mode,svd_mode,ncand_out)
   ! This routine can be called from the main routine. It searches for
   ! the eigenvalues of the Laplace operator on a hyperbolic surface
   ! given by MW - Fenchel-Nielsen parameters.
@@ -59,6 +59,7 @@ subroutine task1(ell1,ell2,ell3,t1,t2,t3,N,lam0,lam1,dlam1,dlam2,nb1,ouf,rc, &
   character(len=*), intent(in) :: ouf,ouf2
   logical, intent(in) :: bisec,tans
   integer, intent(in), optional :: genus, chart_mode, svd_mode
+  integer, intent(out), optional :: ncand_out
   real(WP), dimension(:), intent(in), optional :: ell_arr, twist_arr
   integer, dimension(:,:), intent(in), optional :: pants_arr
 
@@ -190,6 +191,7 @@ subroutine task1(ell1,ell2,ell3,t1,t2,t3,N,lam0,lam1,dlam1,dlam2,nb1,ouf,rc, &
   close(99)
 
   ! search for eigenvalues, if requested
+  if(present(ncand_out)) ncand_out = 0
   if(bisec) then
     ncand = 0
     do i = 2, ntot - 1
@@ -198,6 +200,7 @@ subroutine task1(ell1,ell2,ell3,t1,t2,t3,N,lam0,lam1,dlam1,dlam2,nb1,ouf,rc, &
         ncand = ncand + 1
       end if
     end do
+    if(present(ncand_out)) ncand_out = ncand
     allocate(cand_idx(ncand), cand_lam(ncand), cand_sigs(ns, ncand))
     jc = 0
     do i = 2, ntot - 1
@@ -667,6 +670,110 @@ subroutine task5(infile,dataoutfile,ell1,ell2,ell3,t1,t2,t3,N,nb1,rc,nsig,nr, &
    close(98)
   return
 end subroutine task5
+
+
+subroutine task6(ell1,ell2,ell3,t1,t2,t3,N,lam0,lam1,dlam1,dlam2,nb1,ouf,rc, &
+    nsig,nbi,sig0,ouf2,ouf3,ouf4,nr,rtol,atol,tans,genus,ell_arr,twist_arr,pants_arr,chart_mode,svd_mode)
+  !-----------------------------------------------------------------------------!
+  ! One-shot eigenvalue workflow:                                               !
+  !   1. Coarse adaptive scan (reduced N, nb1, nr, nbi) to locate brackets.     !
+  !   2. High-accuracy Brent refinement at target N/nb1 (writing ouf3.000).     !
+  !   3. Full-L^2 Green's-formula error certification on refined eigenvalues.   !
+  !-----------------------------------------------------------------------------!
+  use params
+  implicit none
+  real(WP), intent(in) :: ell1,ell2,ell3,t1,t2,t3,lam0,lam1,dlam1,dlam2,rc,sig0,rtol,atol
+  integer, intent(in) :: N,nb1,nsig,nbi,nr
+  character(len=*), intent(in) :: ouf,ouf2,ouf3,ouf4
+  logical, intent(in) :: tans
+  integer, intent(in), optional :: genus,chart_mode,svd_mode
+  real(WP), dimension(:), intent(in), optional :: ell_arr,twist_arr
+  integer, dimension(:,:), intent(in), optional :: pants_arr
+
+  integer :: n_c, nb1_c, nr_c, nbi_c, ncand, iunit, iovar, k
+  real(WP) :: rtol_c, atol_c, dlam_ref
+  character(len=200) :: sigf, eigf, refined_file, iomsg_buf
+
+  if(dlam1 <= zero .or. lam1 < lam0 .or. dlam2 < zero .or. nbi < 1 .or. nsig < 1) then
+    call fatal_error('Error in task6: Invalid lambda range, step, nbi, or nsig parameters.')
+  end if
+
+  if(N <= 14) then
+    n_c = N
+    nb1_c = nb1
+  else
+    n_c = max(12, min(N - 4, ceiling(0.60_wp * real(N, wp))))
+    n_c = max(n_c, min(N, 12 + int(0.8_wp * sqrt(max(zero, lam1)))))
+    if(present(genus) .and. present(chart_mode)) then
+      if(chart_mode == 1) then
+        nb1_c = min(nb1, max(12, ceiling(1.25_wp * real(n_c, wp))))
+      else
+        nb1_c = min(nb1, max(10, ceiling(0.85_wp * real(n_c, wp))))
+      end if
+    else
+      nb1_c = min(nb1, max(10, ceiling(0.85_wp * real(n_c, wp))))
+    end if
+  end if
+  nr_c = min(nr, 10)
+  nbi_c = min(nbi, 5)
+  rtol_c = max(rtol, 1.0e-9_wp)
+  atol_c = max(atol, 1.0e-9_wp)
+
+  sigf = trim(ouf) // '.000'
+  eigf = trim(ouf2) // '.000'
+  write(*, '(A,I0,A,I0,A,I0,A,I0)') '[task6 1/3] Coarse scan: N=', n_c, &
+    '  nb1=', nb1_c, '  nr=', nr_c, '  nbi=', nbi_c
+  if(present(genus)) then
+    call task1(ell1,ell2,ell3,t1,t2,t3,n_c,lam0,lam1,dlam1,dlam2,nb1_c,sigf,rc, &
+      nsig,.true.,nbi_c,sig0,eigf,nr_c,rtol_c,atol_c,tans, &
+      genus=genus,ell_arr=ell_arr,twist_arr=twist_arr, &
+      pants_arr=pants_arr,chart_mode=chart_mode,svd_mode=svd_mode,ncand_out=ncand)
+  else
+    call task1(ell1,ell2,ell3,t1,t2,t3,n_c,lam0,lam1,dlam1,dlam2,nb1_c,sigf,rc, &
+      nsig,.true.,nbi_c,sig0,eigf,nr_c,rtol_c,atol_c,tans,ncand_out=ncand)
+  end if
+
+  refined_file = trim(ouf3) // '.000'
+  if(ncand == 0) then
+    write(*, '(A)') 'task6: No candidate eigenvalues found in [lam0, lam1]; skipping refinement and certification.'
+    open(newunit=iunit, file=refined_file, status='unknown', iostat=iovar, iomsg=iomsg_buf)
+    if(iovar /= 0) call fatal_error('Error in task6: Cannot open ' // trim(refined_file) // ': ' // trim(iomsg_buf))
+    call write_col_header(iunit, 'sigma_', min(max(1, nsig), 64))
+    close(iunit)
+
+    open(newunit=iunit, file=ouf4, status='unknown', iostat=iovar, iomsg=iomsg_buf)
+    if(iovar /= 0) call fatal_error('Error in task6: Cannot open ' // trim(ouf4) // ': ' // trim(iomsg_buf))
+    write(iunit, '(A)', advance='no') '# lambda'
+    do k = 1, nsig
+      write(iunit, '(A,I0)', advance='no') '  err_', k
+    end do
+    write(iunit, '(A)') '  mult  gap_ratio  gram_min  fine_ratio'
+    close(iunit)
+    return
+  end if
+
+  dlam_ref = min(dlam1, max(2.0e-4_wp, 0.2_wp * dlam1))
+  dlam_ref = min(dlam_ref, 5.0e-3_wp)
+  write(*, '(A,I0,A,I0,A,I0,A,I0,A,I0,A,G10.3)') '[task6 2/3] Refining ', ncand, &
+    ' candidates at target N=', N, '  nb1=', nb1, '  nr=', nr, '  nbi=', nbi, '  dlam=', dlam_ref
+  if(present(genus)) then
+    call task3(ell1,ell2,ell3,t1,t2,t3,dlam_ref,N,nb1,rc,nsig,nbi,ouf2,ouf3,nr,rtol,atol,tans, &
+      genus=genus,ell_arr=ell_arr,twist_arr=twist_arr, &
+      pants_arr=pants_arr,chart_mode=chart_mode,svd_mode=svd_mode)
+  else
+    call task3(ell1,ell2,ell3,t1,t2,t3,dlam_ref,N,nb1,rc,nsig,nbi,ouf2,ouf3,nr,rtol,atol,tans)
+  end if
+
+  write(*, '(4A)') '[task6 3/3] Computing certified error bounds (in=', trim(refined_file), &
+    ', out=', trim(ouf4) // ')'
+  if(present(genus)) then
+    call task4(refined_file,ouf4,ell1,ell2,ell3,t1,t2,t3,N,nb1,rc,nr,rtol,atol,tans,sig0,nsig, &
+      genus=genus,ell_arr=ell_arr,twist_arr=twist_arr, &
+      pants_arr=pants_arr,chart_mode=chart_mode,svd_mode=svd_mode)
+  else
+    call task4(refined_file,ouf4,ell1,ell2,ell3,t1,t2,t3,N,nb1,rc,nr,rtol,atol,tans,sig0,nsig)
+  end if
+end subroutine task6
 
 
 subroutine refine_minimum(x1, x2, x3, y1, y2, y3, nbi, ns, lam_best, sigs_best, have_sigs, verbose, fm1)

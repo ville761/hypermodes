@@ -95,7 +95,8 @@ This research and early development were funded by the Leverhulme grant F/00 261
 ```fortran
 &input
 task = 1          ! 1=eigenvalue search, 2=eigenvector Fourier coeffs, 3=refine eigenvalues,
-                  ! 4=a posteriori error estimates, 5=eigenfunction grid for plotting
+                  ! 4=a posteriori error estimates, 5=eigenfunction grid for plotting,
+                  ! 6=one-shot pipeline (coarse scan -> refine -> certified errors)
 genus = 2         ! Surface genus (2..20; default 2 uses legacy genus-2 path unless pants is given)
 chart_mode = 0    ! 0=legacy (genus=2 without pants), 1=Option A (2g-2 pants charts),
                   ! 2=Option B (paired cylinder charts, g-1 charts for bridgeless graphs)
@@ -143,6 +144,12 @@ atol = 1.0e-12    ! Absolute tolerance for radial ODE Taylor solver
 ### Accuracy Preset (`target_err`)
 
 Setting `target_err` (either in `&input` or via `--target-err 1e-8`) automatically chooses coupled values for any omitted discretization parameters (`N`, `nb1`, `nr`, `nbi`, `rtol`, `atol`, and genus-scaled `dlam1`), accounting for `lam1` and whether `chart_mode = 1` (unpaired) or `2` (paired) is active. Explicitly setting any parameter in `input.dat` or via CLI flags overrides the preset value while still deriving coupled dependent defaults (for example, `nb1` scales from an explicit `N` if `nb1` is omitted).
+
+**One-shot workflow example** (scan, refine, and certify Klein quartic eigenvalues up to $\lambda = 12$ without editing `test/klein_quartic_input.dat`):
+
+```sh
+./hypermodes test/klein_quartic_input.dat --task 6 --target-err 1e-8 --lam0 2.0 --lam1 12.0
+```
 
 ### Specifying the Pants Decomposition (`pants`)
 
@@ -269,3 +276,13 @@ x  y  value_1 value_2 ...
 where `value_k` is the k-th eigenvector evaluated at the point (x,y) in the upper half space. The value 0 is returned for points outside the fundamental domain.
 
 If `twist1` is not equal to zero the function will be discontinuous at the imaginary axis. The data is suitable for import into Mathematica or Matlab where they can be used as interpolating functions for further use.
+
+### task=6
+
+Runs the full three-stage pipeline in a single invocation without manual intermediate steps:
+
+1. **Coarse scan (`[task6 1/3]`):** Runs `task = 1` with reduced `N`, `nb1`, `nr`, `nbi`, and relaxed radial tolerances to bracket all candidate eigenvalues in `[lam0, lam1]` and write `sig.000` / `eig.000`.
+2. **High-accuracy refinement (`[task6 2/3]`):** Runs `task = 3` on every detected bracket at target `N`, `nb1`, `nr`, and `nbi`, writing refined eigenvalues to `eig2.000`.
+3. **Certified error bounds (`[task6 3/3]`):** Runs `task = 4` on `eig2.000`, emitting full-$L^2(\Sigma)$ certified bounds, fine-grid checks, `mult`, `gap_ratio`, and `gram_min` to `error_estimates`.
+
+If no candidate eigenvalues are found in stage 1, stages 2–3 are skipped cleanly and header-only `eig2.000` / `error_estimates` files are written.

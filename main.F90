@@ -287,8 +287,8 @@ program emodes
     end if
   end if
 
-  if(task == 1 .and. (dlam1 <= zero .or. lam1 < lam0 .or. dlam2 < zero)) then
-    call fatal_error('Error in input.dat: Invalid lambda range or step parameters for task 1.')
+  if((task == 1 .or. task == 6) .and. (dlam1 <= zero .or. lam1 < lam0 .or. dlam2 < zero)) then
+    call fatal_error('Error in input.dat: Invalid lambda range or step parameters for task 1/6.')
   end if
   if(task == 5 .and. dl <= zero) then
     call fatal_error('Error in input.dat: dl must be > 0 for task 5.')
@@ -312,7 +312,7 @@ program emodes
   else
     svd_str = 'auto'
   end if
-  if(task >= 1 .and. task <= 5) then
+  if(task >= 1 .and. task <= 6) then
     write(*,'(A,I1,A,I0,5A,I0)') 'hypermodes: task=', task, '  genus=', genus, &
       '  mode=', trim(mode_str), '  svd=', trim(svd_str), '  threads=', omp_threads
     if(target_err /= UNSET_REAL) then
@@ -333,6 +333,10 @@ program emodes
           '  in=', trim(ouf2), '  out=', trim(ouf3)
       case(5)
         write(*,'(3A,G11.4)') 'input: eig=', trim(ouf2), '  dl=', dl
+      case(6)
+        write(*,'(A,G11.4,A,G11.4,A,G11.4,A,I0,5A)') &
+          'pipeline: lam=[', lam0, ', ', lam1, ']  dlam1=', dlam1, '  nbi=', nbi, &
+          '  out=', trim(ouf3), '.000, ', trim(ouf4)
     end select
   end if
 
@@ -403,6 +407,16 @@ program emodes
       else
         call task5(ouf2,ouf5,ell1,ell2,ell3,t1,t2,t3,N,nb1,rc,nsig,nr,rtol,atol, &
           dl,sig0,tans,alt_infile=ouf3)
+      end if
+    case(6)
+      if(use_general) then
+        call task6(ell1,ell2,ell3,t1,t2,t3,N,lam0,lam1,dlam1,dlam2,nb1,ouf,rc, &
+          nsig,nbi,sig0,ouf2,ouf3,ouf4,nr,rtol,atol,tans, &
+          genus=genus,ell_arr=ell(1:ncuffs),twist_arr=twist(1:ncuffs), &
+          pants_arr=pants(:,1:npants),chart_mode=chart_mode,svd_mode=svd_mode)
+      else
+        call task6(ell1,ell2,ell3,t1,t2,t3,N,lam0,lam1,dlam1,dlam2,nb1,ouf,rc, &
+          nsig,nbi,sig0,ouf2,ouf3,ouf4,nr,rtol,atol,tans)
       end if
     case default
       call fatal_error('Error: Unknown task.')
@@ -656,7 +670,7 @@ contains
     write(*, '(A)') '  then applies any CLI flag overrides (--flag val or --flag=val).'
     write(*, '(A)') ''
     write(*, '(A)') 'Common options:'
-    write(*, '(A)') '  --task <1..5>           Task: 1=scan, 2=eigvecs, 3=refine, 4=error, 5=plot'
+    write(*, '(A)') '  --task <1..6>           1=scan, 2=eigvecs, 3=refine, 4=error, 5=plot, 6=pipeline'
     write(*, '(A)') '  --genus <int>           Surface genus (2..20)'
     write(*, '(A)') '  --chart-mode <0|1|2>    Chart mode: 0=auto/legacy, 1=Option A, 2=Option B'
     write(*, '(A)') '  --svd-mode <0|1|2>      SVD backend: 0=auto, 1=dense, 2=sparse LOBPCG'

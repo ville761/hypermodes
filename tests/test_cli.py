@@ -1207,6 +1207,84 @@ tans = .true.
                 self.assertNotEqual(proc_bad.returncode, 0)
                 self.assertTrue(proc_bad.stderr.strip())
 
+    def test_task6_one_shot_pipeline(self):
+        # 1. Legacy Bolza one-shot pipeline with target_err preset
+        cfg_bolza = f"""
+task = 6
+{BOLZA_PARAMS}
+target_err = 1.0e-8
+lam0 = 3.5
+lam1 = 6.0
+nsig = 6
+sig0 = 0.1
+"""
+        proc_b, out_b = run_hypermodes(cfg_bolza)
+        self.assertEqual(proc_b.returncode, 0, proc_b.stderr)
+        for tag in ("[task6 1/3]", "[task6 2/3]", "[task6 3/3]", "Certification:"):
+            self.assertIn(tag, proc_b.stdout)
+        eig2_rows = [parse_float_tokens(ln) for ln in data_lines(out_b["eig2.000"])]
+        self.assertEqual(len(eig2_rows), 2)
+        self.assertAlmostEqual(eig2_rows[0][0], 3.83888725884221, delta=1.0e-7)
+        self.assertAlmostEqual(eig2_rows[1][0], 5.35360134118907, delta=1.0e-7)
+        err_rows = [parse_float_tokens(ln) for ln in data_lines(out_b["error_estimates"])]
+        self.assertEqual(len(err_rows), 2)
+        for row, expected_mult in zip(err_rows, (3, 4)):
+            self.assertEqual(len(row), 11)
+            self.assertEqual(int(round(row[7])), expected_mult)
+            self.assertTrue(all(e < 1.0e-4 for e in row[1 : 1 + expected_mult]))
+            self.assertGreater(row[9], 0.99)
+            self.assertLess(row[10], 5.0)
+
+        # 2. Multi-chart Klein quartic driven via CLI overrides
+        klein_cfg = """&input
+genus = 3
+chart_mode = 2
+ell(1:6) = 3.93594624883033, 3.93594624883033, 3.93594624883033, 3.93594624883033, 3.93594624883033, 3.93594624883033
+twist(1:6) = 0.375, 0.375, 0.375, 0.375, 0.375, 0.375
+pants(:, 1) = 1, 2, 3
+pants(:, 2) = 1, 5, 4
+pants(:, 3) = 2, 4, 6
+pants(:, 4) = 3, 6, 5
+nsig = 10
+sig0 = 0.05
+/
+"""
+        with tempfile.TemporaryDirectory(prefix="hypermodes_task6_klein_") as tmpdir:
+            tmp = Path(tmpdir)
+            (tmp / "klein.dat").write_text(klein_cfg)
+            proc_k = subprocess.run(
+                [
+                    str(HYPERMODES_BIN),
+                    "klein.dat",
+                    "--task", "6",
+                    "--target-err", "1e-6",
+                    "--lam0", "2.4",
+                    "--lam1", "3.0",
+                ],
+                cwd=tmp,
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            self.assertEqual(proc_k.returncode, 0, proc_k.stderr)
+            eig2_k = [parse_float_tokens(ln) for ln in data_lines((tmp / "eig2.000").read_text())]
+            self.assertEqual(len(eig2_k), 1)
+            self.assertAlmostEqual(eig2_k[0][0], 2.6779329, delta=1.0e-4)
+            err_k = [parse_float_tokens(ln) for ln in data_lines((tmp / "error_estimates").read_text())]
+            self.assertEqual(len(err_k), 1)
+            self.assertEqual(int(round(err_k[0][11])), 8)
+            self.assertTrue(all(e < 1.0e-2 for e in err_k[0][1:9]))
+
+        # 3. Empty interval completes cleanly with header-only outputs
+        proc_empty, out_empty = run_hypermodes(
+            f"task = 6\n{BOLZA_PARAMS}\ntarget_err = 1.0e-5\nlam0 = 1.0\nlam1 = 2.0\n"
+        )
+        self.assertEqual(proc_empty.returncode, 0, proc_empty.stderr)
+        self.assertIn("No candidate eigenvalues found", proc_empty.stdout)
+        self.assertIn("error_estimates", out_empty)
+        self.assertEqual(len(data_lines(out_empty["error_estimates"])), 0)
+        self.assertEqual(len(data_lines(out_empty["eig2.000"])), 0)
+
 
 if __name__ == "__main__":
     unittest.main()

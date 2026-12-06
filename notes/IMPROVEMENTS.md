@@ -42,13 +42,13 @@ This document records recommended improvements to `hypermodes` for robustness of
 
 ---
 
-## Priority 3 — Ergonomics Upgrade
+## Priority 3 — Ergonomics Upgrade *(Implemented)*
 
-1. **One-shot pipeline (`task = 6` or `auto_refine = .true.`)**
-   - Scan coarsely at reduced `N`, refine all detected brackets at target `N`, and emit certified error bounds in one run without intermediate manual steps.
+1. **One-shot pipeline (`task = 6`)** ([tasks.f90](file:///Users/ville.uski/devel/hypermodes/tasks.f90), [main.F90](file:///Users/ville.uski/devel/hypermodes/main.F90))
+   - Runs coarse scan (`task = 1` at reduced `N`, `nb1`, `nr`, `nbi`) to locate brackets, refines all detected candidates at target `N` (`task = 3` -> `eig2.000`), and emits certified full-$L^2(\Sigma)$ error bounds (`task = 4` -> `error_estimates`) in a single run.
 
-2. **`target_err` accuracy preset**
-   - Allow setting e.g. `target_err = 1.0e-8` (with explicit overrides still respected) to auto-select coupled values for `N`, `nb1`, `nr`, `nbi`, `rtol`, `atol`, and genus-scaled `dlam1`.
+2. **`target_err` accuracy preset** ([main.F90](file:///Users/ville.uski/devel/hypermodes/main.F90))
+   - Setting `target_err` in `&input` or via `--target-err` auto-selects coupled values for omitted `N`, `nb1` (scaled for Option A vs. Option B/legacy), `nr`, `nbi`, `rtol`/`atol`, and genus-scaled `dlam1` while honoring any explicit namelist or CLI overrides.
 
-3. **CLI parameter overrides & suffixless single-rank outputs**
-   - Support flag overrides such as `./hypermodes input.dat --task 3 --N 36 --dlam1 1e-4 --lam1 10` for sweeps without editing `.dat` files, and omit `.000` filename suffixes in non-MPI builds.
+3. **CLI parameter overrides (`--param value` / `--help`)** ([main.F90](file:///Users/ville.uski/devel/hypermodes/main.F90))
+   - Supports `./hypermodes [input_file] [--option value ...]` (`--task`, `--N`, `--nb1`, `--nr`, `--nsig`, `--nbi`, `--genus`, `--chart-mode`, `--svd-mode`, `--lam0`, `--lam1`, `--dlam1`, `--dlam2`, `--sig0`, `--rtol`, `--atol`, `--target-err`, `--bisec`, `--tans`, `--ouf*`, `--help`) without editing `.dat` files; `.000` output suffixes were retained for compatibility with existing scripts and reference checks.
