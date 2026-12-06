@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
+import array
+import base64
 import math
-import re
+import sys
 from pathlib import Path
 from typing import Any
 
 
 def _parse_float_tokens(line: str) -> list[float]:
-    return [float(tok.replace(",", "")) for tok in line.strip().split()]
+    return [float(tok.replace(",", "").replace("D", "E").replace("d", "e")) for tok in line.strip().split()]
 
 
 def parse_hexagon_out(path: Path) -> list[list[dict[str, float]]]:
@@ -99,7 +101,6 @@ def parse_error_estimates(path: Path) -> dict[str, Any]:
         vals = _parse_float_tokens(s)
         if len(vals) < 6:
             continue
-        # Last 4 columns are mult, gap_ratio, gram_min, fine_ratio
         lam = vals[0]
         errs = vals[1:-4]
         mult = int(round(vals[-4]))
@@ -144,7 +145,6 @@ def merge_eigenvalue_table(
                 "gram_min": None,
                 "fine_ratio": None,
             }
-            # Match closest error_estimates row if available
             if err_rows:
                 best = min(err_rows, key=lambda r: abs(r["lambda"] - lam))
                 if abs(best["lambda"] - lam) < 1e-2 or idx < len(err_rows):
@@ -196,9 +196,9 @@ def parse_psi_data(path: Path) -> list[dict[str, Any]]:
 
 
 def parse_psi_file(path: Path) -> dict[str, Any]:
-    """Parse a psi.xxxx grid file into points, chart segments, and summary stats."""
+    """Parse a psi.xxxx grid file into points, grid spacing, and summary stats."""
     if not path.exists():
-        return {"points": [], "n_modes": 0, "charts": [], "bounds": None}
+        return {"n_points": 0, "n_modes": 0, "bounds": None, "mode_stats": [], "x": [], "y": [], "values": []}
 
     xs: list[float] = []
     ys: list[float] = []
@@ -222,13 +222,18 @@ def parse_psi_file(path: Path) -> dict[str, Any]:
             modes[m].append(v if math.isfinite(v) else 0.0)
 
     if not xs:
-        return {"points": [], "n_modes": 0, "charts": [], "bounds": None}
+        return {"n_points": 0, "n_modes": 0, "bounds": None, "mode_stats": [], "x": [], "y": [], "values": []}
 
-    # Estimate grid step dx, dy from consecutive distinct x/y values
-    uniq_x = sorted({round(v, 9) for v in xs})
-    uniq_y = sorted({round(v, 9) for v in ys})
-    dx = min((uniq_x[i + 1] - uniq_x[i] for i in range(len(uniq_x) - 1) if uniq_x[i + 1] - uniq_x[i] > 1e-7), default=0.1)
-    dy = min((uniq_y[i + 1] - uniq_y[i] for i in range(len(uniq_y) - 1) if uniq_y[i + 1] - uniq_y[i] > 1e-7), default=dx)
+    uniq_x = sorted({round(v, 7) for v in xs})
+    uniq_y = sorted({round(v, 7) for v in ys})
+    dx = min(
+        (uniq_x[i + 1] - uniq_x[i] for i in range(len(uniq_x) - 1) if uniq_x[i + 1] - uniq_x[i] > 1e-6),
+        default=0.1,
+    )
+    dy = min(
+        (uniq_y[i + 1] - uniq_y[i] for i in range(len(uniq_y) - 1) if uniq_y[i + 1] - uniq_y[i] > 1e-6),
+        default=dx,
+    )
 
     mode_stats = []
     for m_vals in modes:
@@ -254,6 +259,152 @@ def parse_psi_file(path: Path) -> dict[str, Any]:
         "y": ys,
         "values": modes,
     }
+
+
+def _pack_float32_b64(vals: list[float]) -> str:
+    arr = array.array("f", vals)
+    if sys.byteorder != "little":
+        arr.byteswap()
+    return base64.b64encode(arr.tobytes()).decode("ascii")
+
+
+def pack_psi_for_tiler(psi: dict[str, Any], surface_model: dict[str, Any]) -> dict[str, Any]:
+    """Unpack a parsed psi.xxxx file into compact per-pants regular 2D Float32 grids
+    (with NaN for outside-domain cells) ready for fast client-side Poincare disk pullback
+    and clean UHP rendering.
+    """
+    tiler = surface_model["tiler"]
+    pants_list = tiler["pants"]
+    n_modes = int(psi.get("n_modes", 0))
+    xs = psi.get("x", [])
+    ys = psi.get("y", [])
+    values = psi.get("values", [])
+    if not xs or n_modes == 0:
+        return {
+            "n_points": 0,
+            "n_inside": 0,
+            "n_modes": 0,
+            "dx": psi.get("dx", 0.1),
+            "dy": psi.get("dy", 0.1),
+            "bounds": psi.get("bounds"),
+            "mode_stats": [],
+            "pants_grids": [],
+            "tiler": tiler,
+            "connected_domain": surface_model.get("connected_domain", []),
+        }
+
+    # Bucket points by pants_id, converting x into canonical local x_local
+    buckets: dict[int, list[tuple[float, float, int]]] = {p["id"]: [] for p in pants_list}
+
+    if tiler["mode"] == "legacy":
+        for i, (x, y) in enumerate(zip(xs, ys)):
+            # Check if any mode is non-zero (inside domain)
+            inside = False
+            for m in range(n_modes):
+                if values[m][i] != 0.0:
+                    inside = True
+                    break
+            if not inside:
+                continue
+            pid = 0 if x >= 0.0 else 1
+            buckets[pid].append((x, y, i))
+    else:
+        ordered = sorted(pants_list, key=lambda p: p["x_offset"])
+        n_ord = len(ordered)
+        for i, (x, y) in enumerate(zip(xs, ys)):
+            inside = False
+            for m in range(n_modes):
+                if values[m][i] != 0.0:
+                    inside = True
+                    break
+            if not inside:
+                continue
+            for idx, p in enumerate(ordered):
+                x0 = p["x_offset"]
+                x_next = ordered[idx + 1]["x_offset"] if idx + 1 < n_ord else 1e18
+                if x0 - 1e-5 <= x < x_next - 0.25:
+                    buckets[p["id"]].append((x - x0, y, i))
+                    break
+
+    pants_grids: list[dict[str, Any]] = []
+    n_inside_total = 0
+    nan = float("nan")
+
+    for p in pants_list:
+        pid = p["id"]
+        pts = buckets[pid]
+        n_inside_total += len(pts)
+        if not pts:
+            pants_grids.append({
+                "pants_id": pid,
+                "x0": 0.0,
+                "y0": 0.0,
+                "dx": psi.get("dx", 0.1),
+                "dy": psi.get("dy", 0.1),
+                "nx": 0,
+                "ny": 0,
+                "x_offset": p.get("x_offset", 0.0),
+                "modes_f32_b64": [],
+            })
+            continue
+
+        uniq_x = sorted({round(pt[0], 7) for pt in pts})
+        uniq_y = sorted({round(pt[1], 7) for pt in pts})
+        dx = min(
+            (uniq_x[k + 1] - uniq_x[k] for k in range(len(uniq_x) - 1) if uniq_x[k + 1] - uniq_x[k] > 1e-6),
+            default=psi.get("dx", 0.1),
+        )
+        dy = min(
+            (uniq_y[k + 1] - uniq_y[k] for k in range(len(uniq_y) - 1) if uniq_y[k + 1] - uniq_y[k] > 1e-6),
+            default=dx,
+        )
+
+        x0 = uniq_x[0]
+        y0 = uniq_y[0]
+        nx = max(1, int(round((uniq_x[-1] - x0) / dx)) + 1)
+        ny = max(1, int(round((uniq_y[-1] - y0) / dy)) + 1)
+        total_cells = nx * ny
+
+        mode_arrays = [[nan] * total_cells for _ in range(n_modes)]
+        for xl, yl, orig_idx in pts:
+            ix = int(round((xl - x0) / dx))
+            iy = int(round((yl - y0) / dy))
+            if 0 <= ix < nx and 0 <= iy < ny:
+                cell = iy * nx + ix
+                for m in range(n_modes):
+                    mode_arrays[m][cell] = values[m][orig_idx]
+
+        pants_grids.append({
+            "pants_id": pid,
+            "x0": x0,
+            "y0": y0,
+            "dx": dx,
+            "dy": dy,
+            "nx": nx,
+            "ny": ny,
+            "x_offset": p.get("x_offset", 0.0),
+            "modes_f32_b64": [_pack_float32_b64(arr) for arr in mode_arrays],
+        })
+
+    return {
+        "n_points": psi["n_points"],
+        "n_inside": n_inside_total,
+        "n_modes": n_modes,
+        "dx": psi["dx"],
+        "dy": psi["dy"],
+        "bounds": psi["bounds"],
+        "mode_stats": psi["mode_stats"],
+        "pants_grids": pants_grids,
+        "tiler": tiler,
+        "connected_domain": surface_model.get("connected_domain", []),
+    }
+
+
+def list_evec_files(work_dir: Path) -> list[str]:
+    """List task=2 eigenvector coefficient files (v.0001, v.0002, ...) in work_dir."""
+    if not work_dir.is_dir():
+        return []
+    return sorted(p.name for p in work_dir.iterdir() if p.is_file() and p.name.startswith("v.") and p.name[2:].isdigit())
 
 
 def extract_weyl_info(stdout_text: str) -> str | None:
