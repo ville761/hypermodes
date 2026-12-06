@@ -3,41 +3,50 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Hypermodes — Higher-Genus Laplace–Beltrami Solver</title>
+  <title>Hypermodes — Hyperbolic Surface Spectrum &amp; Eigenfunctions</title>
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
   <header class="topbar">
-    <div class="brand">
-      <div class="brand-mark">ℋ</div>
-      <div>
-        <div class="brand-title">Hypermodes</div>
-        <div class="brand-sub">Hyperbolic Surface Spectrum &amp; Eigenfunctions</div>
+    <div class="topbar-left">
+      <button class="btn btn-icon btn-secondary" id="btnToggleSidebar" title="Toggle Parameters sidebar (⌘B / Ctrl+B)" aria-label="Toggle sidebar">
+        <span class="icon-bars">☰</span>
+      </button>
+      <div class="brand">
+        <div class="brand-mark">ℋ</div>
+        <div>
+          <div class="brand-title">Hypermodes</div>
+          <div class="brand-sub">Laplace–Beltrami Spectrum &amp; Eigenfunctions</div>
+        </div>
       </div>
-    </div>
 
-    <div class="topbar-controls">
+      <div class="divider-v"></div>
+
       <label class="inline-select">
-        <span>Example</span>
+        <span>Preset</span>
         <select id="exampleSelect">
-          <option value="">-- Select preset --</option>
+          <option value="">-- Select surface --</option>
         </select>
       </label>
+    </div>
 
+    <div class="topbar-right">
       <input type="file" id="importFileInput" accept=".dat,.txt" hidden />
-      <button class="btn btn-secondary" id="btnImportDat" title="Load a .dat namelist file">Import .dat</button>
-      <button class="btn btn-secondary" id="btnExportDat" title="Download current input.dat">Export .dat</button>
-      <button class="btn btn-secondary" id="btnLoadDir" title="Load existing output files from a directory">Load Dir</button>
-      <button class="btn btn-secondary" id="btnPreviewGeom" title="Compute and draw fundamental domain without full scan">Preview Surface</button>
-      <button class="btn btn-primary" id="btnRun">Run Solver</button>
-      <button class="btn btn-danger hidden" id="btnCancel">Cancel</button>
-      <span class="status-pill" id="binaryStatus">Checking binary...</span>
+      <div class="btn-group">
+        <button class="btn btn-secondary" id="btnImportDat" title="Import a Fortran .dat namelist">Import</button>
+        <button class="btn btn-secondary" id="btnExportDat" title="Download current input.dat">Export</button>
+        <button class="btn btn-secondary" id="btnLoadDir" title="Browse recent runs or load an existing output directory">Runs / Dir</button>
+      </div>
+
+      <button class="btn btn-primary" id="btnRun">▶ Run Solver</button>
+      <button class="btn btn-danger hidden" id="btnCancel">■ Cancel</button>
+      <span class="status-pill" id="binaryStatus">Checking...</span>
     </div>
   </header>
 
-  <main class="workspace">
-    <!-- Left Sidebar: Input Parameters -->
-    <aside class="sidebar">
+  <main class="workspace" id="workspace">
+    <!-- Left Collapsible & Resizable Sidebar -->
+    <aside class="sidebar" id="sidebar">
       <div class="sidebar-tabs">
         <button class="tab-btn active" data-side-tab="form">Parameters</button>
         <button class="tab-btn" data-side-tab="raw">Raw &amp;input</button>
@@ -46,149 +55,259 @@
       <div id="sideTabForm" class="side-panel active">
         <div id="validationBanner" class="validation-banner valid">Topology valid</div>
 
-        <section class="param-group">
-          <h3>Surface &amp; Mode</h3>
-          <div class="grid-2">
-            <label>
-              <span>Genus (g)</span>
-              <input type="number" id="inpGenus" min="2" max="20" step="1" value="2" />
-            </label>
-            <label>
-              <span>Chart Mode</span>
-              <select id="inpChartMode">
-                <option value="0">0 — Legacy (g=2)</option>
-                <option value="1">1 — Option A (Pants)</option>
-                <option value="2">2 — Option B (Paired)</option>
-              </select>
-            </label>
-            <label>
-              <span>SVD Mode</span>
-              <select id="inpSvdMode">
-                <option value="0">0 — Auto</option>
-                <option value="1">1 — Dense RB-SVD</option>
-                <option value="2">2 — Sparse LOBPCG</option>
-              </select>
-            </label>
+        <!-- Accordion 1: Surface & Topology -->
+        <details class="param-accordion" open>
+          <summary>
+            <span>Surface &amp; Topology</span>
+            <span class="acc-pill" id="accSurfaceSummary">g=2</span>
+          </summary>
+          <div class="acc-body">
+            <div class="grid-3">
+              <label>
+                <span>Genus (g)</span>
+                <input type="number" id="inpGenus" min="2" max="20" step="1" value="2" />
+              </label>
+              <label>
+                <span>Chart Mode</span>
+                <select id="inpChartMode">
+                  <option value="0">0 · Legacy</option>
+                  <option value="1">1 · Opt A</option>
+                  <option value="2">2 · Opt B</option>
+                </select>
+              </label>
+              <label>
+                <span>SVD</span>
+                <select id="inpSvdMode">
+                  <option value="0">0 · Auto</option>
+                  <option value="1">1 · Dense</option>
+                  <option value="2">2 · Sparse</option>
+                </select>
+              </label>
+            </div>
+
+            <!-- Legacy Genus 2 -->
+            <div id="legacySection" class="subsection">
+              <div class="sub-label">Legacy Genus-2 Fenchel–Nielsen</div>
+              <div class="grid-3">
+                <label><span>ℓ₁ (axis)</span><input type="number" id="inpEll1" step="any" /></label>
+                <label><span>ℓ₂</span><input type="number" id="inpEll2" step="any" /></label>
+                <label><span>ℓ₃</span><input type="number" id="inpEll3" step="any" /></label>
+                <label><span>t₁</span><input type="number" id="inpT1" step="0.05" /></label>
+                <label><span>t₂</span><input type="number" id="inpT2" step="0.05" /></label>
+                <label><span>t₃</span><input type="number" id="inpT3" step="0.05" /></label>
+              </div>
+            </div>
+
+            <!-- General Higher-Genus -->
+            <div id="generalSection" class="subsection hidden">
+              <div class="section-header">
+                <span class="sub-label">Cuffs (3g−3) &amp; Pants (2g−2)</span>
+                <button class="btn btn-xs btn-secondary" id="btnAutoGraph" title="Generate a connected 3-regular pants graph">Auto Graph</button>
+              </div>
+              <div class="subtable-wrap">
+                <table class="mini-table" id="cuffTable">
+                  <thead>
+                    <tr><th>Cuff</th><th>Length ℓ</th><th>Twist τ</th></tr>
+                  </thead>
+                  <tbody></tbody>
+                </table>
+              </div>
+              <div class="subtable-wrap" style="margin-top: 8px;">
+                <table class="mini-table" id="pantsTable">
+                  <thead>
+                    <tr><th>Pants</th><th>c₁</th><th>c₂</th><th>c₃</th></tr>
+                  </thead>
+                  <tbody></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </details>
+
+        <!-- Accordion 2: Task & Spectral Search -->
+        <details class="param-accordion" open>
+          <summary>
+            <span>Task &amp; Search Range</span>
+            <span class="acc-pill" id="accTaskSummary">task=6</span>
+          </summary>
+          <div class="acc-body">
             <label>
               <span>Task</span>
               <select id="inpTask">
-                <option value="6">6 — One-Shot Pipeline</option>
-                <option value="1">1 — Eigenvalue Scan</option>
-                <option value="3">3 — Refine Eigenvalues</option>
-                <option value="4">4 — Error Estimates</option>
+                <option value="6">6 — One-Shot Pipeline (scan → refine → certify)</option>
+                <option value="1">1 — Eigenvalue Scan (sig.000, eig.000)</option>
+                <option value="2">2 — Eigenvector Fourier Coeffs (v.NNNN + errors)</option>
+                <option value="3">3 — Refine Eigenvalues (eig → eig2.000)</option>
+                <option value="4">4 — Certified Error Estimates (error_estimates)</option>
+                <option value="5">5 — Batch Eigenfunction Grids (psi.NNNN)</option>
               </select>
             </label>
-          </div>
-        </section>
+            <div id="statefulTaskHint" class="inline-hint hidden">
+              Reuses eigenvalues from active run/directory: <code id="activeWorkDirHint">none</code>
+            </div>
 
-        <!-- Legacy Genus 2 Inputs -->
-        <section class="param-group" id="legacySection">
-          <h3>Legacy Genus-2 Fenchel–Nielsen</h3>
-          <div class="grid-3">
-            <label><span>ell1</span><input type="number" id="inpEll1" step="any" /></label>
-            <label><span>ell2</span><input type="number" id="inpEll2" step="any" /></label>
-            <label><span>ell3</span><input type="number" id="inpEll3" step="any" /></label>
-            <label><span>t1</span><input type="number" id="inpT1" step="0.05" /></label>
-            <label><span>t2</span><input type="number" id="inpT2" step="0.05" /></label>
-            <label><span>t3</span><input type="number" id="inpT3" step="0.05" /></label>
-          </div>
-        </section>
+            <div class="grid-2" style="margin-top: 8px;">
+              <label><span>λ₀ (lam0)</span><input type="number" id="inpLam0" step="0.1" /></label>
+              <label><span>λ₁ (lam1)</span><input type="number" id="inpLam1" step="0.5" /></label>
+            </div>
 
-        <!-- General Higher-Genus Inputs -->
-        <section class="param-group hidden" id="generalSection">
-          <div class="section-header">
-            <h3>Cuffs (3g−3) &amp; Pants (2g−2)</h3>
-            <button class="btn btn-xs btn-secondary" id="btnAutoGraph" title="Generate a valid connected pants graph for this genus">Auto Graph</button>
-          </div>
-          <div class="subtable-wrap">
-            <table class="mini-table" id="cuffTable">
-              <thead>
-                <tr><th>Cuff</th><th>Length ℓ</th><th>Twist τ</th></tr>
-              </thead>
-              <tbody></tbody>
-            </table>
-          </div>
-          <div class="subtable-wrap" style="margin-top: 8px;">
-            <table class="mini-table" id="pantsTable">
-              <thead>
-                <tr><th>Pants</th><th>c₁</th><th>c₂</th><th>c₃</th></tr>
-              </thead>
-              <tbody></tbody>
-            </table>
-          </div>
-        </section>
+            <div class="target-err-row">
+              <label style="flex: 1;">
+                <span>target_err (accuracy preset)</span>
+                <input type="text" id="inpTargetErr" placeholder="optional, e.g. 1e-8" />
+              </label>
+              <button class="btn btn-xs btn-secondary" id="btnAutoTargetErr" title="Clear manual discretization overrides so Fortran auto-selects N, nb1, nr, nbi, dlam1, rtol, atol from target_err">Auto</button>
+            </div>
 
-        <section class="param-group">
-          <h3>Search &amp; Discretization</h3>
-          <div class="grid-2">
-            <label><span>λ₀ (lam0)</span><input type="number" id="inpLam0" step="0.1" /></label>
-            <label><span>λ₁ (lam1)</span><input type="number" id="inpLam1" step="0.5" /></label>
-            <label><span>target_err (optional)</span><input type="text" id="inpTargetErr" placeholder="e.g. 1e-8" /></label>
-            <label><span>N (Fourier)</span><input type="number" id="inpN" min="4" step="1" /></label>
-            <label><span>nb1 (boundary GL)</span><input type="number" id="inpNb1" min="4" step="1" /></label>
-            <label><span>nr (radial GL)</span><input type="number" id="inpNr" min="2" step="1" /></label>
-            <label><span>nsig</span><input type="number" id="inpNsig" min="1" max="64" step="1" /></label>
-            <label><span>sig0</span><input type="number" id="inpSig0" step="0.01" /></label>
-            <label><span>dlam1</span><input type="number" id="inpDlam1" step="0.001" /></label>
-            <label><span>dlam2</span><input type="number" id="inpDlam2" step="0.05" /></label>
-            <label><span>nbi (Brent)</span><input type="number" id="inpNbi" min="1" step="1" /></label>
-            <label><span>dl (plot grid)</span><input type="number" id="inpDl" step="0.02" min="0.01" /></label>
-            <label><span>rtol</span><input type="text" id="inpRtol" /></label>
-            <label><span>atol</span><input type="text" id="inpAtol" /></label>
+            <div class="grid-2" style="margin-top: 8px;">
+              <label><span>nsig (max 64)</span><input type="number" id="inpNsig" min="1" max="64" step="1" /></label>
+              <label><span>sig0 (threshold)</span><input type="number" id="inpSig0" step="0.01" /></label>
+            </div>
           </div>
-          <div class="checkbox-row">
-            <label class="checkbox-label"><input type="checkbox" id="inpBisec" /> bisec (refine minima)</label>
-            <label class="checkbox-label"><input type="checkbox" id="inpTans" /> tans (tangential continuity)</label>
+        </details>
+
+        <!-- Accordion 3: Discretization & Tolerances -->
+        <details class="param-accordion">
+          <summary>
+            <span>Discretization &amp; ODE</span>
+            <span class="acc-pill" id="accDiscSummary">N=35</span>
+          </summary>
+          <div class="acc-body">
+            <div class="grid-3">
+              <label><span>N</span><input type="number" id="inpN" min="0" step="1" placeholder="auto" /></label>
+              <label><span>nb1</span><input type="number" id="inpNb1" min="2" step="1" placeholder="auto" /></label>
+              <label><span>nr</span><input type="number" id="inpNr" min="2" step="1" placeholder="auto" /></label>
+            </div>
+            <div class="grid-3" style="margin-top: 8px;">
+              <label><span>dlam1</span><input type="number" id="inpDlam1" step="0.001" placeholder="auto" /></label>
+              <label><span>dlam2</span><input type="number" id="inpDlam2" step="0.05" /></label>
+              <label><span>nbi</span><input type="number" id="inpNbi" min="1" step="1" placeholder="auto" /></label>
+            </div>
+            <div class="grid-3" style="margin-top: 8px;">
+              <label><span>rtol</span><input type="text" id="inpRtol" placeholder="auto" /></label>
+              <label><span>atol</span><input type="text" id="inpAtol" placeholder="auto" /></label>
+              <label><span>dl (grid)</span><input type="number" id="inpDl" step="0.01" min="0.005" /></label>
+            </div>
+            <div class="checkbox-row">
+              <label class="checkbox-label"><input type="checkbox" id="inpBisec" /> bisec (refine minima)</label>
+              <label class="checkbox-label"><input type="checkbox" id="inpTans" /> tans (tangential)</label>
+            </div>
           </div>
-        </section>
+        </details>
+
+        <!-- Accordion 4: CLI Runtime & Output Files -->
+        <details class="param-accordion">
+          <summary>
+            <span>CLI Flags &amp; Output Names</span>
+            <span class="acc-pill">env / ouf</span>
+          </summary>
+          <div class="acc-body">
+            <div class="grid-2">
+              <label><span>--rc (collar cutoff)</span><input type="text" id="inpRc" placeholder="auto (-0.8)" /></label>
+              <label><span>OMP_NUM_THREADS</span><input type="number" id="inpThreads" min="1" step="1" placeholder="default" /></label>
+            </div>
+            <div class="grid-2" style="margin-top: 8px;">
+              <label><span>ouf (scan)</span><input type="text" id="inpOuf" placeholder="sig" /></label>
+              <label><span>ouf2 (eig)</span><input type="text" id="inpOuf2" placeholder="eig" /></label>
+              <label><span>ouf3 (refined)</span><input type="text" id="inpOuf3" placeholder="eig2" /></label>
+              <label><span>ouf4 (errors)</span><input type="text" id="inpOuf4" placeholder="error_estimates" /></label>
+            </div>
+          </div>
+        </details>
       </div>
 
       <div id="sideTabRaw" class="side-panel">
         <div class="raw-actions">
           <button class="btn btn-xs btn-secondary" id="btnApplyRaw">Apply Raw → Form</button>
           <button class="btn btn-xs btn-secondary" id="btnRefreshRaw">Sync Form → Raw</button>
+          <label class="checkbox-label" style="margin-left: auto; font-size: 11px;">
+            <input type="checkbox" id="inpRunRaw" /> Run raw text
+          </label>
         </div>
         <textarea id="rawNamelist" spellcheck="false"></textarea>
       </div>
+
+      <!-- Pinned CLI Command Preview -->
+      <div class="cli-preview-box">
+        <div class="cli-preview-header">
+          <span>CLI Command</span>
+          <button class="btn btn-xs btn-secondary" id="btnCopyCli" title="Copy command to clipboard">Copy</button>
+        </div>
+        <code id="cliPreviewText">./hypermodes input.dat</code>
+      </div>
     </aside>
 
-    <!-- Right Main Area -->
+    <!-- Draggable Sidebar Resizer -->
+    <div class="sidebar-resizer" id="sidebarResizer" title="Drag to resize sidebar"></div>
+
+    <!-- Right Main Workspace -->
     <section class="main-content">
       <nav class="main-tabs">
-        <button class="main-tab-btn active" data-main-tab="surface">Surface Geometry</button>
-        <button class="main-tab-btn" data-main-tab="spectrum">Eigenvalues &amp; Spectrum</button>
+        <button class="main-tab-btn active" data-main-tab="surface">Surface &amp; Topology</button>
+        <button class="main-tab-btn" data-main-tab="spectrum">Eigenvalues &amp; Spectrum <span id="eigCountBadge" class="badge hidden"></span></button>
         <button class="main-tab-btn" data-main-tab="eigenfunction">Eigenfunction Plotter</button>
         <button class="main-tab-btn" data-main-tab="console">Run Console <span id="runBadge" class="badge hidden"></span></button>
       </nav>
 
-      <!-- Tab 1: Surface Visualization -->
+      <!-- Tab 1: Surface & Topology -->
       <div id="tabSurface" class="main-panel active">
+        <div class="topo-summary-strip" id="topoSummaryStrip">
+          <div class="topo-metric"><span class="tm-k">Genus</span><span class="tm-v" id="tmGenus">g = 2</span></div>
+          <div class="topo-metric"><span class="tm-k">Area</span><span class="tm-v" id="tmArea">4π</span></div>
+          <div class="topo-metric"><span class="tm-k">Euler χ</span><span class="tm-v" id="tmEuler">−2</span></div>
+          <div class="topo-metric"><span class="tm-k">Pants / Cuffs</span><span class="tm-v" id="tmPantsCuffs">2 / 3</span></div>
+          <div class="topo-metric"><span class="tm-k">Active Charts</span><span class="tm-v" id="tmCharts">1 (Legacy)</span></div>
+          <div class="topo-metric"><span class="tm-k">Cuff Lengths</span><span class="tm-v" id="tmLengths">—</span></div>
+          <div class="topo-metric"><span class="tm-k">Loops / Bridges</span><span class="tm-v" id="tmSpecial">0 / 0</span></div>
+        </div>
+
         <div class="panel-split">
-          <div class="viz-card">
+          <!-- Interactive Pants-Gluing Topology Graph -->
+          <div class="viz-card" id="cardTopology">
             <div class="viz-header">
               <div>
-                <h4>Pants-Gluing Topology Graph</h4>
-                <span class="muted">Vertices = pairs of pants, edges = cuffs (ℓ, τ)</span>
+                <h4>Pants-Gluing Topology &amp; Chart Decomposition</h4>
+                <span class="muted" id="topoInspector">Hover or drag pants nodes · click a cuff to inspect</span>
+              </div>
+              <div class="viz-actions">
+                <select id="topoLayoutSelect" title="Graph layout">
+                  <option value="force">Force Layout</option>
+                  <option value="circle">Circular</option>
+                </select>
+                <label class="checkbox-label"><input type="checkbox" id="topoShowCharts" checked /> Charts</label>
+                <label class="checkbox-label"><input type="checkbox" id="topoShowLabels" checked /> Labels</label>
+                <button class="btn btn-xs btn-secondary" id="btnResetTopoView">Reset</button>
+                <button class="btn btn-xs btn-secondary btn-expand" data-expand="cardTopology" title="Expand / Restore">⤢</button>
               </div>
             </div>
-            <div class="canvas-wrap">
-              <svg id="topologySvg" viewBox="0 0 600 460"></svg>
+            <div class="canvas-wrap topo-wrap">
+              <svg id="topologySvg" viewBox="0 0 640 500"></svg>
+              <div class="topo-legend" id="topoLegend">
+                <span><i class="leg-swatch leg-axis"></i>Paired axis cuff (Opt B)</span>
+                <span><i class="leg-swatch leg-seam"></i>Glued seam cuff</span>
+                <span><i class="leg-swatch leg-loop"></i>Self-glued handle</span>
+                <span><i class="leg-swatch leg-chart"></i>Cylinder chart halo</span>
+              </div>
             </div>
           </div>
 
-          <div class="viz-card">
+          <!-- Connected Fundamental Domain / Tiling -->
+          <div class="viz-card" id="cardDomain">
             <div class="viz-header">
               <div>
-                <h4>Fundamental Domain</h4>
-                <span class="muted" id="domainMeta">Click "Preview Surface" or run solver to load hexagon.out &amp; domain.dat</span>
+                <h4>Fundamental Domain &amp; Hyperbolic Tiling</h4>
+                <span class="muted" id="domainMeta">Connected spanning-tree layout</span>
               </div>
               <div class="viz-actions">
                 <select id="domainProjSelect">
+                  <option value="disk" selected>Poincaré Disk 𝔻</option>
                   <option value="uhp">Upper Half-Plane ℍ</option>
-                  <option value="disk">Poincaré Disk 𝔻</option>
                 </select>
-                <button class="btn btn-xs btn-secondary" id="btnResetDomainZoom">Reset View</button>
+                <label class="checkbox-label"><input type="checkbox" id="domainShowLabels" checked /> Cuffs</label>
+                <label class="checkbox-label"><input type="checkbox" id="domainTileToggle" /> Tile 𝔻</label>
+                <button class="btn btn-xs btn-secondary" id="btnResetDomainZoom">Reset</button>
                 <button class="btn btn-xs btn-secondary" id="btnExportDomainPng">PNG</button>
+                <button class="btn btn-xs btn-secondary btn-expand" data-expand="cardDomain" title="Expand / Restore">⤢</button>
               </div>
             </div>
             <div class="canvas-wrap">
@@ -200,6 +319,8 @@
 
       <!-- Tab 2: Eigenvalues & Spectrum -->
       <div id="tabSpectrum" class="main-panel">
+        <div id="solverWarningsBanner" class="warning-banner hidden"></div>
+
         <div class="summary-strip">
           <div class="stat-box">
             <div class="stat-label">Detected Eigenvalues</div>
@@ -220,11 +341,15 @@
         </div>
 
         <div class="spectrum-grid">
-          <div class="viz-card table-card">
+          <div class="viz-card table-card" id="cardEigTable">
             <div class="viz-header">
-              <h4>Calculated Eigenvalues</h4>
+              <div>
+                <h4>Calculated Eigenvalues</h4>
+                <span class="muted" id="eigWorkDirLabel">No run loaded</span>
+              </div>
               <div class="viz-actions">
                 <button class="btn btn-xs btn-secondary" id="btnExportCsv">Export CSV</button>
+                <button class="btn btn-xs btn-secondary btn-expand" data-expand="cardEigTable" title="Expand / Restore">⤢</button>
               </div>
             </div>
             <div class="table-scroll">
@@ -236,24 +361,28 @@
                     <th>mult</th>
                     <th>σ₁</th>
                     <th>Certified Error</th>
-                    <th>gap_ratio</th>
-                    <th>gram_min</th>
-                    <th>fine_ratio</th>
+                    <th>gap</th>
+                    <th>gram</th>
+                    <th>fine</th>
                     <th>Action</th>
                   </tr>
                 </thead>
                 <tbody>
-                  <tr><td colspan="9" class="empty-cell">No eigenvalues loaded yet. Run the solver or load a directory.</td></tr>
+                  <tr><td colspan="9" class="empty-cell">No eigenvalues loaded yet. Run the solver or open a saved run.</td></tr>
                 </tbody>
               </table>
             </div>
           </div>
 
-          <div class="viz-card">
+          <div class="viz-card" id="cardSigPlot">
             <div class="viz-header">
               <div>
                 <h4>Singular Value Scan σ₁(λ)</h4>
-                <span class="muted" id="sigHoverInfo">Hover over curve to inspect (λ, σ₁)</span>
+                <span class="muted" id="sigHoverInfo">Hover curve to inspect (λ, σ₁) · click a dip to copy λ to plotter</span>
+              </div>
+              <div class="viz-actions">
+                <button class="btn btn-xs btn-secondary" id="btnExportSigPng">PNG</button>
+                <button class="btn btn-xs btn-secondary btn-expand" data-expand="cardSigPlot" title="Expand / Restore">⤢</button>
               </div>
             </div>
             <div class="canvas-wrap">
@@ -265,54 +394,83 @@
 
       <!-- Tab 3: Eigenfunction Plotter -->
       <div id="tabEigenfunction" class="main-panel">
-        <div class="viz-card full-card">
-          <div class="viz-header wrap-header">
-            <div class="psi-title-group">
-              <h4>Eigenfunction ψ(x, y)</h4>
-              <span class="muted" id="psiStatus">Select an eigenvalue from the table ("Plot ψ") or enter λ below.</span>
+        <div class="viz-card full-card" id="cardPsi">
+          <div class="viz-header psi-header">
+            <div class="psi-header-row">
+              <div class="psi-title-group">
+                <h4>Eigenfunction ψ(z)</h4>
+                <span class="muted" id="psiStatus">Select an eigenvalue from Spectrum ("Plot ψ") or enter λ.</span>
+              </div>
+              <div class="viz-actions">
+                <label class="inline-mini">
+                  <span>λ</span>
+                  <input type="number" id="psiLambdaInput" step="any" style="width: 118px;" />
+                </label>
+                <label class="inline-mini">
+                  <span>Grid dl</span>
+                  <select id="psiDlPreset" title="task=5 evaluation spacing">
+                    <option value="0.12">Draft (0.12)</option>
+                    <option value="0.06" selected>Standard (0.06)</option>
+                    <option value="0.035">Fine (0.035)</option>
+                    <option value="custom">Use form dl</option>
+                  </select>
+                </label>
+                <button class="btn btn-xs btn-primary" id="btnPlotPsiLambda">Compute &amp; Plot</button>
+                <button class="btn btn-xs btn-secondary btn-expand" data-expand="cardPsi" title="Expand / Restore">⤢</button>
+              </div>
             </div>
-            <div class="viz-actions">
-              <label class="inline-mini">
-                <span>λ</span>
-                <input type="number" id="psiLambdaInput" step="any" style="width: 110px;" />
-              </label>
-              <button class="btn btn-xs btn-primary" id="btnPlotPsiLambda">Compute &amp; Plot (task=5)</button>
-              <label class="inline-mini">
-                <span>Mode</span>
-                <select id="psiModeSelect"></select>
-              </label>
-              <label class="inline-mini">
-                <span>View</span>
-                <select id="psiProjSelect">
-                  <option value="uhp">Upper Half-Plane ℍ</option>
-                  <option value="disk">Poincaré Disk 𝔻</option>
-                </select>
-              </label>
-              <label class="inline-mini">
-                <span>Colormap</span>
-                <select id="psiCmapSelect">
-                  <option value="rdbu">RdBu (Diverging)</option>
-                  <option value="viridis">Viridis</option>
-                  <option value="plasma">Plasma</option>
-                </select>
-              </label>
-              <label class="checkbox-label"><input type="checkbox" id="psiNodalToggle" checked /> Nodal lines</label>
-              <label class="checkbox-label"><input type="checkbox" id="psiDomainToggle" checked /> Domain</label>
-              <button class="btn btn-xs btn-secondary" id="btnResetPsiZoom">Reset</button>
-              <button class="btn btn-xs btn-secondary" id="btnExportPsiPng">PNG</button>
+
+            <div class="psi-header-row psi-controls-row">
+              <div class="viz-actions">
+                <label class="inline-mini">
+                  <span>Mode</span>
+                  <select id="psiModeSelect"><option value="0">Mode 1</option></select>
+                </label>
+                <label class="inline-mini">
+                  <span>View</span>
+                  <select id="psiProjSelect">
+                    <option value="disk_full" selected>Poincaré Disk 𝔻 (Full Tiling)</option>
+                    <option value="disk_domain">Poincaré Disk 𝔻 (Fundamental Domain)</option>
+                    <option value="uhp">Upper Half-Plane ℍ</option>
+                  </select>
+                </label>
+                <label class="inline-mini">
+                  <span>Colormap</span>
+                  <select id="psiCmapSelect">
+                    <option value="rdbu">RdBu (Diverging)</option>
+                    <option value="viridis">Viridis</option>
+                    <option value="plasma">Plasma</option>
+                    <option value="twilight">Ice–Fire</option>
+                  </select>
+                </label>
+                <label class="checkbox-label"><input type="checkbox" id="psiNodalToggle" checked /> Nodal lines</label>
+                <label class="checkbox-label"><input type="checkbox" id="psiDomainToggle" checked /> Domain</label>
+                <label class="checkbox-label"><input type="checkbox" id="psiTilingToggle" /> Tiling grid</label>
+              </div>
+              <div class="viz-actions">
+                <span class="muted" id="psiHint">Drag: pan · Wheel: zoom · Double-click: recenter 𝔻</span>
+                <button class="btn btn-xs btn-secondary" id="btnResetPsiZoom">Reset View</button>
+                <button class="btn btn-xs btn-secondary" id="btnExportPsiPng">PNG</button>
+              </div>
             </div>
           </div>
+
           <div class="psi-body">
             <div class="canvas-wrap psi-canvas-wrap">
               <canvas id="psiCanvas"></canvas>
+              <div id="psiBusyOverlay" class="busy-overlay hidden">
+                <div class="spinner"></div>
+                <span id="psiBusyText">Evaluating eigenfunction (task=5)...</span>
+              </div>
             </div>
             <div class="psi-sidebar">
-              <canvas id="psiColorbar" width="56" height="260"></canvas>
+              <canvas id="psiColorbar" width="68" height="240"></canvas>
               <div class="psi-readout" id="psiHoverReadout">
-                <div>x: —</div>
-                <div>y: —</div>
+                <div>z: —</div>
+                <div>p: —</div>
                 <div>ψ: —</div>
               </div>
+              <div class="psi-meta-box" id="psiRenderMeta">Ready</div>
               <div class="psi-files" id="psiFileList"></div>
             </div>
           </div>
@@ -321,33 +479,64 @@
 
       <!-- Tab 4: Run Console -->
       <div id="tabConsole" class="main-panel">
-        <div class="viz-card full-card">
+        <div class="viz-card full-card" id="cardConsole">
           <div class="viz-header">
             <div>
               <h4>Solver Output</h4>
               <span class="muted" id="consoleMeta">Idle</span>
             </div>
-            <button class="btn btn-xs btn-secondary" id="btnClearConsole">Clear</button>
+            <div class="viz-actions">
+              <div class="btn-group">
+                <button class="btn btn-xs btn-secondary active" id="btnFilterAll">All</button>
+                <button class="btn btn-xs btn-secondary" id="btnFilterStderr">Warnings / stderr <span id="stderrCountBadge" class="badge-mini hidden">0</span></button>
+              </div>
+              <button class="btn btn-xs btn-secondary" id="btnCopyConsole">Copy Log</button>
+              <button class="btn btn-xs btn-secondary" id="btnClearConsole">Clear</button>
+            </div>
           </div>
-          <pre id="consoleLog" class="console-log"></pre>
+          <div id="consoleLog" class="console-log"></div>
         </div>
       </div>
     </section>
   </main>
 
-  <!-- Modal for Load Directory -->
+  <!-- Modal: Recent Runs & Directory Browser -->
   <div id="loadDirModal" class="modal hidden">
-    <div class="modal-card">
-      <h4>Load Existing Run / Output Directory</h4>
-      <p class="muted">Enter a directory path containing <code>sig.000</code>, <code>eig.000</code>, <code>domain.dat</code>, etc.</p>
-      <input type="text" id="loadDirInput" placeholder="/Users/.../hypermodes/examples" />
+    <div class="modal-card modal-wide">
+      <div class="modal-header">
+        <h4>Load Run or Output Directory</h4>
+        <button class="btn btn-xs btn-secondary" id="btnCloseLoadDir">✕</button>
+      </div>
+      <div class="modal-tabs">
+        <button class="tab-btn active" data-modal-tab="runs">Recent Runs</button>
+        <button class="tab-btn" data-modal-tab="browse">Browse Directories</button>
+      </div>
+
+      <div id="modalTabRuns" class="modal-pane active">
+        <div id="recentRunsList" class="runs-list">Loading...</div>
+      </div>
+
+      <div id="modalTabBrowse" class="modal-pane">
+        <div class="browse-path-bar">
+          <button class="btn btn-xs btn-secondary" id="btnBrowseUp">↑ Up</button>
+          <input type="text" id="loadDirInput" placeholder="/path/to/output/directory" />
+          <button class="btn btn-xs btn-secondary" id="btnBrowseGo">Go</button>
+        </div>
+        <div id="browseDirList" class="runs-list"></div>
+      </div>
+
       <div class="modal-actions">
         <button class="btn btn-secondary" id="btnCancelLoadDir">Cancel</button>
-        <button class="btn btn-primary" id="btnConfirmLoadDir">Load</button>
+        <button class="btn btn-primary" id="btnConfirmLoadDir">Load Selected Path</button>
       </div>
     </div>
   </div>
 
+  <!-- Toast Notification Container -->
+  <div id="toastContainer" class="toast-container"></div>
+
+  <script src="/topology.js"></script>
+  <script src="/disk_tiler.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>

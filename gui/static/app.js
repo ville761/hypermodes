@@ -1,27 +1,66 @@
-/* Hypermodes GUI Client */
+/* Hypermodes GUI Client v2 */
 
 const state = {
   config: null,
+  surfaceModel: null,
   validation: { valid: true, errors: [], warnings: [] },
   activeRunId: null,
-  pollTimer: null,
-  logCursor: 0,
+  activeWorkDir: null,
+  eventSource: null,
+  consoleEvents: [],
+  consoleFilter: "all",
+  stderrCount: 0,
   results: {
     hexagons: [],
     domain: { mode: "empty", polygons: [] },
     sig: { headers: [], rows: [] },
     eigenvalues: [],
     psi_list: [],
+    evec_files: [],
     weyl_check: null,
+    warnings: [],
     work_dir: null,
   },
   psi: null,
   psiMode: 0,
+  psiRecenter: { u: 0, v: 0 },
   domainView: { scale: 1, ox: 0, oy: 0, dragging: false, lx: 0, ly: 0 },
   psiView: { scale: 1, ox: 0, oy: 0, dragging: false, lx: 0, ly: 0 },
+  hoverHighlight: null, // { type: "cuff"|"pants", id: number }
+  browsePath: "",
 };
 
 const $ = (id) => document.getElementById(id);
+
+function parseFloatOrNull(val) {
+  if (val == null) return null;
+  const s = String(val).trim();
+  if (s === "") return null;
+  const n = Number(s);
+  return Number.isFinite(n) ? n : null;
+}
+
+function parseIntOrNull(val) {
+  if (val == null) return null;
+  const s = String(val).trim();
+  if (s === "") return null;
+  const n = parseInt(s, 10);
+  return Number.isFinite(n) ? n : null;
+}
+
+function showToast(message, kind = "info", durationMs = 3600) {
+  const box = $("toastContainer");
+  if (!box) return;
+  const el = document.createElement("div");
+  el.className = `toast ${kind}`;
+  el.textContent = message;
+  box.appendChild(el);
+  setTimeout(() => {
+    el.style.opacity = "0";
+    el.style.transition = "opacity 0.25s";
+    setTimeout(() => el.remove(), 260);
+  }, durationMs);
+}
 
 async function apiGet(url) {
   const res = await fetch(url);
@@ -41,65 +80,27 @@ async function apiPost(url, body) {
   return data;
 }
 
-/* ---------------- Hyperbolic Geometry Helpers ---------------- */
-
-// Cayley transform: UHP z = x + i*y -> Poincare disk w = (z - i) / (z + i)
-function uhpToDisk(x, y) {
-  const denom = x * x + (y + 1) * (y + 1);
-  if (denom < 1e-18) return [0, -1];
-  const u = (x * x + y * y - 1) / denom;
-  const v = (-2 * x) / denom;
-  // Rotate by 90 deg so i -> 0, infinity -> (0, 1), 0 -> (0, -1)
-  return [-v, u];
-}
-
-// Hyperbolic geodesic points in UHP between (x1, y1) and (x2, y2)
-function uhpGeodesicPoints(x1, y1, x2, y2, steps = 24) {
-  const pts = [];
-  if (Math.abs(x1 - x2) < 1e-7) {
-    for (let i = 0; i <= steps; i++) {
-      const t = i / steps;
-      pts.push([x1, y1 + t * (y2 - y1)]);
-    }
-    return pts;
-  }
-  const cx = (x2 * x2 + y2 * y2 - (x1 * x1 + y1 * y1)) / (2 * (x2 - x1));
-  const r = Math.hypot(x1 - cx, y1);
-  if (!Number.isFinite(r) || r > 1e6) {
-    for (let i = 0; i <= steps; i++) {
-      const t = i / steps;
-      pts.push([x1 + t * (x2 - x1), y1 + t * (y2 - y1)]);
-    }
-    return pts;
-  }
-  const a1 = Math.atan2(y1, x1 - cx);
-  const a2 = Math.atan2(y2, x2 - cx);
-  for (let i = 0; i <= steps; i++) {
-    const t = i / steps;
-    const a = a1 + t * (a2 - a1);
-    pts.push([cx + r * Math.cos(a), r * Math.sin(a)]);
-  }
-  return pts;
-}
-
 /* ---------------- Initialization ---------------- */
 
 async function init() {
   setupTabs();
+  setupLayoutErgonomics();
   setupControls();
-  setupCanvasInteractions("domainCanvas", state.domainView, drawDomain);
-  setupCanvasInteractions("psiCanvas", state.psiView, drawPsi);
+  setupCanvasInteractions("domainCanvas", state.domainView, () => drawDomain());
+  setupCanvasInteractions("psiCanvas", state.psiView, (interactive) => drawPsi(interactive));
 
   try {
     const status = await apiGet("/api/status");
     const pill = $("binaryStatus");
     if (status.binary_found) {
-      pill.textContent = "hypermodes ready";
+      pill.textContent = `ready (${status.cpu_count || 1} cores)`;
       pill.classList.add("ok");
     } else {
       pill.textContent = "binary missing (run make)";
       pill.classList.add("err");
     }
+    state.browsePath = status.repo_root || "";
+
     const sel = $("exampleSelect");
     for (const ex of status.examples || []) {
       const opt = document.createElement("option");
@@ -108,17 +109,20 @@ async function init() {
       opt.title = ex.description;
       sel.appendChild(opt);
     }
-    // Load Bolza or Klein quartic as initial preset if available
+
     const defaultEx = (status.examples || []).find((e) => e.name === "klein_quartic_input.dat")
+      || (status.examples || []).find((e) => e.name === "bolza_input.dat")
       || (status.examples || [])[0];
     if (defaultEx) {
       sel.value = defaultEx.name;
       await loadExample(defaultEx.name);
     }
   } catch (err) {
-    console.error(err);
+    showToast(`Failed to connect to GUI server: ${err.message}`, "err", 6000);
   }
 }
+
+/* ---------------- Tabs, Sidebar Collapse/Resize & Expandable Cards ---------------- */
 
 function setupTabs() {
   document.querySelectorAll("[data-side-tab]").forEach((btn) => {
@@ -135,6 +139,80 @@ function setupTabs() {
   document.querySelectorAll("[data-main-tab]").forEach((btn) => {
     btn.addEventListener("click", () => switchMainTab(btn.dataset.mainTab));
   });
+
+  document.querySelectorAll("[data-modal-tab]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll("[data-modal-tab]").forEach((b) => b.classList.remove("active"));
+      document.querySelectorAll(".modal-pane").forEach((p) => p.classList.remove("active"));
+      btn.classList.add("active");
+      const paneId = btn.dataset.modalTab === "runs" ? "modalTabRuns" : "modalTabBrowse";
+      $(paneId).classList.add("active");
+      if (btn.dataset.modalTab === "browse") {
+        browseDirectories($("loadDirInput").value.trim() || state.browsePath);
+      }
+    });
+  });
+}
+
+function setupLayoutErgonomics() {
+  const toggleSidebar = () => {
+    $("workspace").classList.toggle("sidebar-collapsed");
+    requestAnimationFrame(() => redrawActiveVisuals());
+  };
+  $("btnToggleSidebar").addEventListener("click", toggleSidebar);
+
+  // Keyboard shortcuts: Ctrl/Cmd+B toggles sidebar, Esc closes modal or expanded card
+  window.addEventListener("keydown", (e) => {
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "b") {
+      e.preventDefault();
+      toggleSidebar();
+    } else if (e.key === "Escape") {
+      $("loadDirModal").classList.add("hidden");
+      const expanded = document.querySelector(".viz-card.expanded");
+      if (expanded) {
+        expanded.classList.remove("expanded");
+        requestAnimationFrame(() => redrawActiveVisuals());
+      }
+    }
+  });
+
+  // Resizable sidebar drag handle
+  const resizer = $("sidebarResizer");
+  let resizing = false;
+  resizer.addEventListener("mousedown", (e) => {
+    e.preventDefault();
+    resizing = true;
+    resizer.classList.add("dragging");
+  });
+  window.addEventListener("mousemove", (e) => {
+    if (!resizing) return;
+    const clamped = Math.max(260, Math.min(540, e.clientX));
+    document.documentElement.style.setProperty("--sidebar-width", `${clamped}px`);
+  });
+  window.addEventListener("mouseup", () => {
+    if (!resizing) return;
+    resizing = false;
+    resizer.classList.remove("dragging");
+    redrawActiveVisuals();
+  });
+
+  // Expand/restore buttons on every visualization card
+  document.querySelectorAll(".btn-expand").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const card = $(btn.dataset.expand);
+      if (!card) return;
+      card.classList.toggle("expanded");
+      btn.textContent = card.classList.contains("expanded") ? "✕" : "⤢";
+      requestAnimationFrame(() => redrawActiveVisuals());
+    });
+  });
+}
+
+function redrawActiveVisuals() {
+  drawTopologyGraph();
+  drawDomain();
+  drawSigPlot();
+  drawPsi(false);
 }
 
 function switchMainTab(name) {
@@ -150,15 +228,19 @@ function switchMainTab(name) {
   Object.entries(map).forEach(([k, id]) => {
     $(id).classList.toggle("active", k === name);
   });
-  if (name === "surface") {
-    drawTopologyGraph();
-    drawDomain();
-  } else if (name === "spectrum") {
-    drawSigPlot();
-  } else if (name === "eigenfunction") {
-    drawPsi();
-  }
+  requestAnimationFrame(() => {
+    if (name === "surface") {
+      drawTopologyGraph();
+      drawDomain();
+    } else if (name === "spectrum") {
+      drawSigPlot();
+    } else if (name === "eigenfunction") {
+      drawPsi(false);
+    }
+  });
 }
+
+/* ---------------- Controls Wiring ---------------- */
 
 function setupControls() {
   $("exampleSelect").addEventListener("change", (e) => {
@@ -174,95 +256,138 @@ function setupControls() {
       const res = await apiPost("/api/parse-namelist", { raw_text: text });
       state.config = res.config;
       state.validation = res.validation;
-      renderFormFromConfig();
+      state.surfaceModel = res.surface_model || null;
       $("rawNamelist").value = text;
-      drawTopologyGraph();
+      updateCliPreview(res.cli_preview);
+      renderFormFromConfig();
+      renderSurfaceVisuals();
+      showToast(`Imported ${file.name}`, "ok");
     } catch (err) {
-      alert("Failed to parse .dat file: " + err.message);
+      showToast(`Failed to parse .dat: ${err.message}`, "err", 5000);
     }
     e.target.value = "";
   });
 
   $("btnExportDat").addEventListener("click", async () => {
-    collectConfigFromForm();
-    const res = await apiPost("/api/format-namelist", { config: state.config });
-    const blob = new Blob([res.raw_text], { type: "text/plain" });
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(blob);
-    a.download = `hypermodes_g${state.config.genus}.dat`;
-    a.click();
-  });
-
-  $("btnLoadDir").addEventListener("click", () => $("loadDirModal").classList.remove("hidden"));
-  $("btnCancelLoadDir").addEventListener("click", () => $("loadDirModal").classList.add("hidden"));
-  $("btnConfirmLoadDir").addEventListener("click", async () => {
-    const dir = $("loadDirInput").value.trim();
-    if (!dir) return;
     try {
-      const res = await apiPost("/api/load-directory", { dir });
-      $("loadDirModal").classList.add("hidden");
-      if (res.config) {
-        state.config = res.config;
-        renderFormFromConfig();
-        $("rawNamelist").value = res.raw_text || "";
-      }
-      applyResults(res);
-      switchMainTab("spectrum");
+      collectConfigFromForm();
+      const res = await apiPost("/api/format-namelist", { config: state.config });
+      const blob = new Blob([res.raw_text], { type: "text/plain" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = `hypermodes_g${state.config.genus}.dat`;
+      a.click();
+      showToast("Exported input namelist.", "ok");
     } catch (err) {
-      alert("Error loading directory: " + err.message);
+      showToast(`Export error: ${err.message}`, "err");
     }
   });
 
-  $("btnPreviewGeom").addEventListener("click", previewGeometry);
+  // Runs / Directory Modal
+  $("btnLoadDir").addEventListener("click", openLoadDirModal);
+  $("btnCancelLoadDir").addEventListener("click", () => $("loadDirModal").classList.add("hidden"));
+  $("btnCloseLoadDir").addEventListener("click", () => $("loadDirModal").classList.add("hidden"));
+  $("btnBrowseGo").addEventListener("click", () => browseDirectories($("loadDirInput").value.trim()));
+  $("btnBrowseUp").addEventListener("click", () => {
+    const up = $("btnBrowseUp").dataset.parent;
+    if (up) browseDirectories(up);
+  });
+  $("btnConfirmLoadDir").addEventListener("click", () => {
+    const dir = $("loadDirInput").value.trim();
+    if (!dir) {
+      showToast("Select a run or enter a directory path.", "warn");
+      return;
+    }
+    loadDirectory(dir);
+  });
+
   $("btnRun").addEventListener("click", startRun);
   $("btnCancel").addEventListener("click", cancelRun);
+
+  $("btnCopyCli").addEventListener("click", () => {
+    const txt = $("cliPreviewText").textContent;
+    if (navigator.clipboard) {
+      navigator.clipboard.writeText(txt).then(() => showToast("CLI command copied!", "ok"));
+    }
+  });
 
   $("btnApplyRaw").addEventListener("click", async () => {
     try {
       const res = await apiPost("/api/parse-namelist", { raw_text: $("rawNamelist").value });
       state.config = res.config;
       state.validation = res.validation;
+      state.surfaceModel = res.surface_model || null;
+      updateCliPreview(res.cli_preview);
       renderFormFromConfig();
-      drawTopologyGraph();
+      renderSurfaceVisuals();
+      showToast("Applied raw &input to form.", "ok");
     } catch (err) {
-      alert("Namelist parse error: " + err.message);
+      showToast(`Namelist parse error: ${err.message}`, "err", 5000);
     }
   });
   $("btnRefreshRaw").addEventListener("click", syncFormToRaw);
 
+  $("btnAutoTargetErr").addEventListener("click", () => {
+    const te = $("inpTargetErr").value.trim();
+    if (!te) $("inpTargetErr").value = "1e-8";
+    ["inpN", "inpNb1", "inpNr", "inpDlam1", "inpNbi", "inpRtol", "inpAtol"].forEach((id) => {
+      $(id).value = "";
+    });
+    collectConfigFromForm();
+    refreshValidationAndModel();
+    showToast("Cleared manual discretization fields — target_err will auto-select them.", "ok");
+  });
+
   $("inpGenus").addEventListener("change", onGenusOrModeChange);
   $("inpChartMode").addEventListener("change", onGenusOrModeChange);
+  $("inpSvdMode").addEventListener("change", onGenusOrModeChange);
   $("btnAutoGraph").addEventListener("click", generateAutoGraph);
 
-  // Bind scalar inputs to re-validate on change
   [
-    "inpSvdMode", "inpTask", "inpEll1", "inpEll2", "inpEll3", "inpT1", "inpT2", "inpT3",
+    "inpTask", "inpEll1", "inpEll2", "inpEll3", "inpT1", "inpT2", "inpT3",
     "inpLam0", "inpLam1", "inpTargetErr", "inpN", "inpNb1", "inpNr", "inpNsig",
     "inpSig0", "inpDlam1", "inpDlam2", "inpNbi", "inpDl", "inpRtol", "inpAtol",
-    "inpBisec", "inpTans",
+    "inpBisec", "inpTans", "inpRc", "inpThreads", "inpOuf", "inpOuf2", "inpOuf3", "inpOuf4",
   ].forEach((id) => {
     $(id).addEventListener("change", () => {
       collectConfigFromForm();
-      validateAndRenderBanner();
+      updateAccordionSummaries();
+      refreshValidationAndModel();
     });
+  });
+
+  // Surface / Topology Controls
+  $("topoLayoutSelect").addEventListener("change", () => drawTopologyGraph());
+  $("topoShowCharts").addEventListener("change", () => drawTopologyGraph());
+  $("topoShowLabels").addEventListener("change", () => drawTopologyGraph());
+  $("btnResetTopoView").addEventListener("click", () => {
+    window.HyperTopology.resetTopoView($("topologySvg"));
+    drawTopologyGraph();
   });
 
   $("domainProjSelect").addEventListener("change", () => {
     resetView(state.domainView);
     drawDomain();
   });
+  $("domainShowLabels").addEventListener("change", () => drawDomain());
+  $("domainTileToggle").addEventListener("change", () => drawDomain());
   $("btnResetDomainZoom").addEventListener("click", () => {
     resetView(state.domainView);
     drawDomain();
   });
   $("btnExportDomainPng").addEventListener("click", () => exportCanvasPng("domainCanvas", "fundamental_domain.png"));
 
+  // Spectrum Controls
   $("btnExportCsv").addEventListener("click", exportEigenvaluesCsv);
+  $("btnExportSigPng").addEventListener("click", () => exportCanvasPng("sigCanvas", "sigma_scan.png"));
+  $("sigCanvas").addEventListener("mousemove", onSigHover);
+  $("sigCanvas").addEventListener("click", onSigClick);
 
+  // Eigenfunction Plotter Controls
   $("btnPlotPsiLambda").addEventListener("click", () => {
-    const lam = parseFloat($("psiLambdaInput").value);
-    if (!Number.isFinite(lam)) {
-      alert("Enter a valid eigenvalue λ.");
+    const lam = parseFloatOrNull($("psiLambdaInput").value);
+    if (lam === null) {
+      showToast("Enter a valid numeric eigenvalue λ.", "warn");
       return;
     }
     computeAndPlotEigenfunction(lam);
@@ -270,41 +395,85 @@ function setupControls() {
 
   $("psiModeSelect").addEventListener("change", (e) => {
     state.psiMode = parseInt(e.target.value, 10) || 0;
-    drawPsi();
+    drawPsi(false);
   });
   $("psiProjSelect").addEventListener("change", () => {
     resetView(state.psiView);
-    drawPsi();
+    state.psiRecenter = { u: 0, v: 0 };
+    drawPsi(false);
   });
-  $("psiCmapSelect").addEventListener("change", drawPsi);
-  $("psiNodalToggle").addEventListener("change", drawPsi);
-  $("psiDomainToggle").addEventListener("change", drawPsi);
+  $("psiCmapSelect").addEventListener("change", () => drawPsi(false));
+  $("psiNodalToggle").addEventListener("change", () => drawPsi(false));
+  $("psiDomainToggle").addEventListener("change", () => drawPsi(false));
+  $("psiTilingToggle").addEventListener("change", () => drawPsi(false));
   $("btnResetPsiZoom").addEventListener("click", () => {
     resetView(state.psiView);
-    drawPsi();
+    state.psiRecenter = { u: 0, v: 0 };
+    drawPsi(false);
   });
   $("btnExportPsiPng").addEventListener("click", () => exportCanvasPng("psiCanvas", "eigenfunction.png"));
-  $("btnClearConsole").addEventListener("click", () => { $("consoleLog").textContent = ""; });
 
-  $("sigCanvas").addEventListener("mousemove", onSigHover);
   $("psiCanvas").addEventListener("mousemove", onPsiHover);
+  $("psiCanvas").addEventListener("dblclick", onPsiDoubleClick);
+
+  // Console Controls
+  $("btnFilterAll").addEventListener("click", () => setConsoleFilter("all"));
+  $("btnFilterStderr").addEventListener("click", () => setConsoleFilter("stderr"));
+  $("btnCopyConsole").addEventListener("click", () => {
+    const txt = state.consoleEvents.map((e) => e.text).join("\n");
+    if (navigator.clipboard) {
+      navigator.clipboard.writeText(txt).then(() => showToast("Console log copied!", "ok"));
+    }
+  });
+  $("btnClearConsole").addEventListener("click", () => {
+    state.consoleEvents = [];
+    state.stderrCount = 0;
+    renderConsoleLog();
+  });
+
+  let resizeTimer = null;
   window.addEventListener("resize", () => {
-    drawDomain();
-    drawSigPlot();
-    drawPsi();
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(() => redrawActiveVisuals(), 80);
   });
 }
 
-/* ---------------- Config & Form Sync ---------------- */
+/* ---------------- Config, Validation & Surface Model Sync ---------------- */
 
 async function loadExample(name) {
-  const res = await apiGet(`/api/example?name=${encodeURIComponent(name)}`);
-  state.config = res.config;
-  state.validation = res.validation;
-  $("rawNamelist").value = res.raw_text;
-  renderFormFromConfig();
-  drawTopologyGraph();
-  await previewGeometry();
+  try {
+    const res = await apiGet(`/api/example?name=${encodeURIComponent(name)}`);
+    state.config = res.config;
+    state.validation = res.validation;
+    state.surfaceModel = res.surface_model || null;
+    $("rawNamelist").value = res.raw_text;
+    updateCliPreview(res.cli_preview);
+    renderFormFromConfig();
+    resetView(state.domainView);
+    window.HyperTopology.resetTopoView($("topologySvg"));
+    renderSurfaceVisuals();
+  } catch (err) {
+    showToast(`Failed to load example: ${err.message}`, "err");
+  }
+}
+
+function updateCliPreview(preview) {
+  if (preview) $("cliPreviewText").textContent = preview;
+}
+
+function updateAccordionSummaries() {
+  const c = state.config;
+  if (!c) return;
+  const modeNames = { 0: "Legacy", 1: "Opt A", 2: "Opt B" };
+  $("accSurfaceSummary").textContent = `g=${c.genus} · ${modeNames[c.chart_mode] || "Opt B"}`;
+  $("accTaskSummary").textContent = `task=${c.task} · [${c.lam0}, ${c.lam1}]`;
+  $("accDiscSummary").textContent = c.target_err != null && c.N == null
+    ? `auto (${c.target_err})`
+    : `N=${c.N ?? "auto"}, nb1=${c.nb1 ?? "auto"}`;
+
+  const isStateful = [2, 3, 4, 5].includes(Number(c.task));
+  $("statefulTaskHint").classList.toggle("hidden", !isStateful);
+  $("activeWorkDirHint").textContent = state.activeWorkDir || "none (run task 1/6 or load dir first)";
 }
 
 function renderFormFromConfig() {
@@ -325,26 +494,34 @@ function renderFormFromConfig() {
   $("inpLam0").value = c.lam0 ?? 0.0;
   $("inpLam1").value = c.lam1 ?? 20.0;
   $("inpTargetErr").value = c.target_err != null ? c.target_err : "";
-  $("inpN").value = c.N ?? 35;
-  $("inpNb1").value = c.nb1 ?? 20;
-  $("inpNr").value = c.nr ?? 10;
+  $("inpN").value = c.N != null ? c.N : "";
+  $("inpNb1").value = c.nb1 != null ? c.nb1 : "";
+  $("inpNr").value = c.nr != null ? c.nr : "";
   $("inpNsig").value = c.nsig ?? 6;
   $("inpSig0").value = c.sig0 ?? 0.1;
-  $("inpDlam1").value = c.dlam1 ?? 0.001;
+  $("inpDlam1").value = c.dlam1 != null ? c.dlam1 : "";
   $("inpDlam2").value = c.dlam2 ?? 0.2;
-  $("inpNbi").value = c.nbi ?? 7;
+  $("inpNbi").value = c.nbi != null ? c.nbi : "";
   $("inpDl").value = c.dl ?? 0.15;
-  $("inpRtol").value = c.rtol ?? 1e-12;
-  $("inpAtol").value = c.atol ?? 1e-12;
+  $("inpRtol").value = c.rtol != null ? c.rtol : "";
+  $("inpAtol").value = c.atol != null ? c.atol : "";
   $("inpBisec").checked = Boolean(c.bisec);
   $("inpTans").checked = Boolean(c.tans);
 
-  const general = Boolean(c.uses_general_mode) || c.genus >= 3 || Number(c.chart_mode) !== 0;
+  $("inpRc").value = c.rc != null ? c.rc : "";
+  $("inpThreads").value = c.omp_threads != null ? c.omp_threads : "";
+  $("inpOuf").value = c.ouf ?? "sig";
+  $("inpOuf2").value = c.ouf2 ?? "eig";
+  $("inpOuf3").value = c.ouf3 ?? "eig2";
+  $("inpOuf4").value = c.ouf4 ?? "error_estimates";
+
+  const general = Boolean(c.uses_general_mode) || c.genus !== 2 || Number(c.chart_mode) !== 0 || Number(c.svd_mode) !== 0;
   $("legacySection").classList.toggle("hidden", general);
   $("generalSection").classList.toggle("hidden", !general);
 
   renderCuffAndPantsTables();
   renderValidationBanner();
+  updateAccordionSummaries();
 }
 
 function renderCuffAndPantsTables() {
@@ -353,19 +530,25 @@ function renderCuffAndPantsTables() {
   const nCuffs = 3 * g - 3;
   const nPants = 2 * g - 2;
 
-  while ((c.ell || []).length < nCuffs) c.ell.push(3.5);
-  while ((c.twist || []).length < nCuffs) c.twist.push(0.0);
-  while ((c.pants || []).length < nPants) c.pants.push([1, 2, 3]);
+  c.ell = c.ell || [];
+  c.twist = c.twist || [];
+  c.pants = c.pants || [];
+  while (c.ell.length < nCuffs) c.ell.push(3.5);
+  while (c.twist.length < nCuffs) c.twist.push(0.0);
+  while (c.pants.length < nPants) c.pants.push([1, 2, 3]);
 
   const cuffBody = $("cuffTable").querySelector("tbody");
   cuffBody.innerHTML = "";
   for (let i = 0; i < nCuffs; i++) {
     const tr = document.createElement("tr");
+    tr.dataset.cuffRow = i + 1;
     tr.innerHTML = `
-      <td>${i + 1}</td>
+      <td>c${i + 1}</td>
       <td><input type="number" step="any" min="0.01" data-cuff-ell="${i}" value="${c.ell[i]}" /></td>
       <td><input type="number" step="0.05" data-cuff-twist="${i}" value="${c.twist[i]}" /></td>
     `;
+    tr.addEventListener("mouseenter", () => setHoverHighlight({ type: "cuff", id: i + 1 }));
+    tr.addEventListener("mouseleave", () => setHoverHighlight(null));
     cuffBody.appendChild(tr);
   }
 
@@ -374,44 +557,39 @@ function renderCuffAndPantsTables() {
   for (let p = 0; p < nPants; p++) {
     const col = c.pants[p] || [1, 2, 3];
     const tr = document.createElement("tr");
+    tr.dataset.pantsRow = p;
     tr.innerHTML = `
       <td>P${p + 1}</td>
       <td><input type="number" min="1" max="${nCuffs}" step="1" data-pants="${p},0" value="${col[0]}" /></td>
       <td><input type="number" min="1" max="${nCuffs}" step="1" data-pants="${p},1" value="${col[1]}" /></td>
       <td><input type="number" min="1" max="${nCuffs}" step="1" data-pants="${p},2" value="${col[2]}" /></td>
     `;
+    tr.addEventListener("mouseenter", () => setHoverHighlight({ type: "pants", id: p }));
+    tr.addEventListener("mouseleave", () => setHoverHighlight(null));
     pantsBody.appendChild(tr);
   }
 
-  cuffBody.querySelectorAll("input").forEach((inp) => {
-    inp.addEventListener("change", () => {
-      collectConfigFromForm();
-      validateAndRenderBanner();
-      drawTopologyGraph();
-    });
-  });
-  pantsBody.querySelectorAll("input").forEach((inp) => {
-    inp.addEventListener("change", () => {
-      collectConfigFromForm();
-      validateAndRenderBanner();
-      drawTopologyGraph();
-    });
-  });
+  const onTableChange = () => {
+    collectConfigFromForm();
+    refreshValidationAndModel();
+  };
+  cuffBody.querySelectorAll("input").forEach((inp) => inp.addEventListener("change", onTableChange));
+  pantsBody.querySelectorAll("input").forEach((inp) => inp.addEventListener("change", onTableChange));
 }
 
 function collectConfigFromForm() {
   const c = state.config || {};
-  c.genus = parseInt($("inpGenus").value, 10) || 2;
-  c.chart_mode = parseInt($("inpChartMode").value, 10) || 0;
-  c.svd_mode = parseInt($("inpSvdMode").value, 10) || 0;
-  c.task = parseInt($("inpTask").value, 10) || 6;
+  c.genus = parseIntOrNull($("inpGenus").value) ?? 2;
+  c.chart_mode = parseIntOrNull($("inpChartMode").value) ?? 0;
+  c.svd_mode = parseIntOrNull($("inpSvdMode").value) ?? 0;
+  c.task = parseIntOrNull($("inpTask").value) ?? 6;
 
-  c.ell1 = parseFloat($("inpEll1").value) || 3.5;
-  c.ell2 = parseFloat($("inpEll2").value) || 3.5;
-  c.ell3 = parseFloat($("inpEll3").value) || 3.5;
-  c.t1 = parseFloat($("inpT1").value) || 0.0;
-  c.t2 = parseFloat($("inpT2").value) || 0.0;
-  c.t3 = parseFloat($("inpT3").value) || 0.0;
+  c.ell1 = parseFloatOrNull($("inpEll1").value) ?? 3.5;
+  c.ell2 = parseFloatOrNull($("inpEll2").value) ?? 3.5;
+  c.ell3 = parseFloatOrNull($("inpEll3").value) ?? 3.5;
+  c.t1 = parseFloatOrNull($("inpT1").value) ?? 0.0;
+  c.t2 = parseFloatOrNull($("inpT2").value) ?? 0.0;
+  c.t3 = parseFloatOrNull($("inpT3").value) ?? 0.0;
 
   const nCuffs = 3 * c.genus - 3;
   const nPants = 2 * c.genus - 2;
@@ -421,40 +599,46 @@ function collectConfigFromForm() {
 
   $("cuffTable").querySelectorAll("[data-cuff-ell]").forEach((inp) => {
     const idx = parseInt(inp.dataset.cuffEll, 10);
-    c.ell[idx] = parseFloat(inp.value) || 3.5;
+    c.ell[idx] = parseFloatOrNull(inp.value) ?? 3.5;
   });
   $("cuffTable").querySelectorAll("[data-cuff-twist]").forEach((inp) => {
     const idx = parseInt(inp.dataset.cuffTwist, 10);
-    c.twist[idx] = parseFloat(inp.value) || 0.0;
+    c.twist[idx] = parseFloatOrNull(inp.value) ?? 0.0;
   });
   $("pantsTable").querySelectorAll("[data-pants]").forEach((inp) => {
     const [p, k] = inp.dataset.pants.split(",").map((x) => parseInt(x, 10));
     if (!c.pants[p]) c.pants[p] = [1, 2, 3];
-    c.pants[p][k] = parseInt(inp.value, 10) || 1;
+    c.pants[p][k] = parseIntOrNull(inp.value) ?? 1;
   });
   c.ell = c.ell.slice(0, nCuffs);
   c.twist = c.twist.slice(0, nCuffs);
   c.pants = c.pants.slice(0, nPants);
 
-  c.lam0 = parseFloat($("inpLam0").value) || 0.0;
-  c.lam1 = parseFloat($("inpLam1").value) || 20.0;
-  const te = $("inpTargetErr").value.trim();
-  c.target_err = te ? parseFloat(te) : null;
-  c.N = parseInt($("inpN").value, 10) || 35;
-  c.nb1 = parseInt($("inpNb1").value, 10) || 20;
-  c.nr = parseInt($("inpNr").value, 10) || 10;
-  c.nsig = parseInt($("inpNsig").value, 10) || 6;
-  c.sig0 = parseFloat($("inpSig0").value) || 0.1;
-  c.dlam1 = parseFloat($("inpDlam1").value) || 0.001;
-  c.dlam2 = parseFloat($("inpDlam2").value) || 0.2;
-  c.nbi = parseInt($("inpNbi").value, 10) || 7;
-  c.dl = parseFloat($("inpDl").value) || 0.15;
-  c.rtol = parseFloat($("inpRtol").value) || 1e-12;
-  c.atol = parseFloat($("inpAtol").value) || 1e-12;
+  c.lam0 = parseFloatOrNull($("inpLam0").value) ?? 0.0;
+  c.lam1 = parseFloatOrNull($("inpLam1").value) ?? 20.0;
+  c.target_err = parseFloatOrNull($("inpTargetErr").value);
+  c.N = parseIntOrNull($("inpN").value);
+  c.nb1 = parseIntOrNull($("inpNb1").value);
+  c.nr = parseIntOrNull($("inpNr").value);
+  c.nsig = parseIntOrNull($("inpNsig").value) ?? 6;
+  c.sig0 = parseFloatOrNull($("inpSig0").value) ?? 0.1;
+  c.dlam1 = parseFloatOrNull($("inpDlam1").value);
+  c.dlam2 = parseFloatOrNull($("inpDlam2").value) ?? 0.2;
+  c.nbi = parseIntOrNull($("inpNbi").value);
+  c.dl = parseFloatOrNull($("inpDl").value) ?? 0.15;
+  c.rtol = parseFloatOrNull($("inpRtol").value);
+  c.atol = parseFloatOrNull($("inpAtol").value);
   c.bisec = $("inpBisec").checked;
   c.tans = $("inpTans").checked;
 
-  c.uses_general_mode = c.genus >= 3 || c.chart_mode !== 0;
+  c.rc = parseFloatOrNull($("inpRc").value);
+  c.omp_threads = parseIntOrNull($("inpThreads").value);
+  c.ouf = $("inpOuf").value.trim() || "sig";
+  c.ouf2 = $("inpOuf2").value.trim() || "eig";
+  c.ouf3 = $("inpOuf3").value.trim() || "eig2";
+  c.ouf4 = $("inpOuf4").value.trim() || "error_estimates";
+
+  c.uses_general_mode = c.genus !== 2 || c.chart_mode !== 0 || c.svd_mode !== 0;
   state.config = c;
 }
 
@@ -465,14 +649,13 @@ function onGenusOrModeChange() {
     state.config.chart_mode = 2;
     $("inpChartMode").value = 2;
   }
-  state.config.uses_general_mode = g >= 3 || state.config.chart_mode !== 0;
+  state.config.uses_general_mode = g !== 2 || state.config.chart_mode !== 0 || state.config.svd_mode !== 0;
   if (state.config.uses_general_mode && state.config.pants.length !== 2 * g - 2) {
     generateAutoGraph();
     return;
   }
   renderFormFromConfig();
-  validateAndRenderBanner();
-  drawTopologyGraph();
+  refreshValidationAndModel();
 }
 
 function generateAutoGraph() {
@@ -486,17 +669,10 @@ function generateAutoGraph() {
     ell.push(state.config.ell[i] ?? 3.5);
     twist.push(state.config.twist[i] ?? 0.0);
   }
-  // Build a connected 3-regular pants graph:
-  // For g=2: theta graph [1,3,2], [1,2,3]
-  // For g>=3: ring of P pants with alternating single/double or ladder edges
   const pants = [];
   if (g === 2) {
     pants.push([1, 3, 2], [1, 2, 3]);
   } else {
-    // Chain of g-1 pairs of pants? Better: ladder/prism-like connected 3-regular graph
-    // Connect P[i] to P[(i+1)%P] with cuff i+1 (1..P), plus chord cuffs P+1..3g-3 pairing P[2k] with P[2k+1] or opposite
-    // Wait: P = 2g-2, remaining cuffs = C - P = g-1 = P/2!
-    // Each vertex gets 2 cycle edges + 1 matching edge -> exact 3-regular connected graph!
     for (let i = 0; i < nPants; i++) {
       const cPrev = ((i - 1 + nPants) % nPants) + 1;
       const cNext = (i % nPants) + 1;
@@ -507,399 +683,441 @@ function generateAutoGraph() {
   state.config.ell = ell;
   state.config.twist = twist;
   state.config.pants = pants;
-  state.config.uses_general_mode = g >= 3 || state.config.chart_mode !== 0;
+  state.config.uses_general_mode = g !== 2 || state.config.chart_mode !== 0 || state.config.svd_mode !== 0;
   renderFormFromConfig();
-  validateAndRenderBanner();
-  drawTopologyGraph();
+  refreshValidationAndModel();
 }
 
 async function syncFormToRaw() {
   collectConfigFromForm();
-  const res = await apiPost("/api/format-namelist", { config: state.config });
-  $("rawNamelist").value = res.raw_text;
-  state.validation = res.validation;
-  renderValidationBanner();
+  try {
+    const res = await apiPost("/api/format-namelist", { config: state.config });
+    $("rawNamelist").value = res.raw_text;
+    state.validation = res.validation;
+    if (res.surface_model) state.surfaceModel = res.surface_model;
+    updateCliPreview(res.cli_preview);
+    renderValidationBanner();
+  } catch (err) {
+    showToast(`Format error: ${err.message}`, "err");
+  }
 }
 
-async function validateAndRenderBanner() {
-  const res = await apiPost("/api/format-namelist", { config: state.config });
-  state.validation = res.validation;
-  renderValidationBanner();
+async function refreshValidationAndModel() {
+  try {
+    const res = await apiPost("/api/format-namelist", { config: state.config });
+    state.validation = res.validation;
+    if (res.surface_model) state.surfaceModel = res.surface_model;
+    updateCliPreview(res.cli_preview);
+    renderValidationBanner();
+    renderSurfaceVisuals();
+  } catch (err) {
+    state.validation = { valid: false, errors: [err.message], warnings: [] };
+    renderValidationBanner();
+  }
 }
 
 function renderValidationBanner() {
   const b = $("validationBanner");
   const v = state.validation;
-  if (v.valid) {
-    b.className = "validation-banner valid";
-    const g = state.config?.genus ?? 2;
-    b.textContent = v.warnings?.length
-      ? `Valid (g=${g}) · Warning: ${v.warnings[0]}`
-      : `Topology valid (g=${g}, ${2 * g - 2} pants, ${3 * g - 3} cuffs)`;
-  } else {
+  if (!v.valid) {
     b.className = "validation-banner invalid";
     b.textContent = v.errors.join(" ");
+  } else if (v.warnings?.length) {
+    b.className = "validation-banner warn";
+    b.textContent = `Valid · Note: ${v.warnings[0]}`;
+  } else {
+    b.className = "validation-banner valid";
+    const g = state.config?.genus ?? 2;
+    b.textContent = `Valid (g=${g}, ${2 * g - 2} pants, ${3 * g - 3} cuffs)`;
   }
 }
 
-/* ---------------- Solver Execution ---------------- */
+/* ---------------- Surface Summary, Interactive Topology & Connected Domain ---------------- */
 
-async function previewGeometry() {
-  collectConfigFromForm();
-  try {
-    $("domainMeta").textContent = "Computing fundamental domain...";
-    const res = await apiPost("/api/preview-geometry", { config: state.config });
-    state.results.hexagons = res.hexagons || [];
-    state.results.domain = res.domain || { mode: "empty", polygons: [] };
-    resetView(state.domainView);
-    drawTopologyGraph();
-    drawDomain();
-  } catch (err) {
-    $("domainMeta").textContent = "Preview failed: " + err.message;
+function renderSurfaceVisuals() {
+  renderTopologySummary();
+  drawTopologyGraph();
+  drawDomain();
+}
+
+function renderTopologySummary() {
+  const m = state.surfaceModel;
+  if (!m) return;
+  $("tmGenus").textContent = `g = ${m.genus}`;
+  $("tmArea").textContent = `${m.area_pi}π`;
+  $("tmEuler").textContent = `${m.euler_char}`;
+  $("tmPantsCuffs").textContent = `${m.n_pants} / ${m.n_cuffs}`;
+  const modeLabel = m.mode === "legacy" ? "Legacy" : (m.chart_mode === 2 ? "Opt B" : "Opt A");
+  $("tmCharts").textContent = `${m.n_charts} (${modeLabel})`;
+  $("tmLengths").textContent = `${m.min_cuff.toFixed(2)} – ${m.max_cuff.toFixed(2)}`;
+  $("tmSpecial").textContent = `${m.n_self_loops} / ${m.n_bridges}`;
+}
+
+function setHoverHighlight(hl) {
+  state.hoverHighlight = hl;
+
+  // Highlight matching row in sidebar tables
+  document.querySelectorAll("#cuffTable tr.highlighted, #pantsTable tr.highlighted").forEach((tr) => {
+    tr.classList.remove("highlighted");
+  });
+  if (hl && hl.type === "cuff") {
+    const tr = document.querySelector(`#cuffTable tr[data-cuff-row="${hl.id}"]`);
+    if (tr) tr.classList.add("highlighted");
+  } else if (hl && hl.type === "pants") {
+    const tr = document.querySelector(`#pantsTable tr[data-pants-row="${hl.id}"]`);
+    if (tr) tr.classList.add("highlighted");
+  }
+
+  // Update inspector subtitle
+  const insp = $("topoInspector");
+  const m = state.surfaceModel;
+  if (!hl || !m) {
+    insp.textContent = "Hover or drag pants nodes · click a cuff to focus";
+  } else if (hl.type === "cuff") {
+    const c = (m.cuffs || []).find((x) => x.id === hl.id);
+    if (c) {
+      const kind = c.is_paired_axis ? "Option B axis cuff" : (c.is_self_loop ? "Self-glued handle" : (c.is_bridge ? "Separating bridge" : "Glued seam cuff"));
+      insp.textContent = `Cuff c${c.id}: ℓ = ${c.length.toFixed(4)}, τ = ${c.twist.toFixed(4)} · P${c.pants[0] + 1} ↔ P${c.pants[1] + 1} (${kind})`;
+    }
+  } else if (hl.type === "pants") {
+    const col = m.pants_order?.[hl.id] || [];
+    const ch = (m.charts || []).find((x) => x.pants_r === hl.id || x.pants_l === hl.id);
+    const chTxt = ch ? `Chart C${ch.id} (${ch.is_paired ? "paired" : "single"})` : "";
+    insp.textContent = `Pants P${hl.id + 1}: CCW cuffs (${col.map((x) => `c${x}`).join(" → ")}) · ${chTxt}`;
+  }
+
+  drawTopologyGraph();
+  drawDomain();
+}
+
+function drawTopologyGraph() {
+  if (!state.surfaceModel || !window.HyperTopology) return;
+  window.HyperTopology.renderTopologySvg($("topologySvg"), state.surfaceModel, {
+    layoutMode: $("topoLayoutSelect").value,
+    showCharts: $("topoShowCharts").checked,
+    showLabels: $("topoShowLabels").checked,
+    highlightCuff: state.hoverHighlight?.type === "cuff" ? state.hoverHighlight.id : null,
+    highlightPants: state.hoverHighlight?.type === "pants" ? state.hoverHighlight.id : null,
+    onHover: (hl) => setHoverHighlight(hl),
+    onSelectCuff: (cid) => {
+      const inp = document.querySelector(`#cuffTable input[data-cuff-ell="${cid - 1}"]`);
+      if (inp) {
+        inp.focus();
+        inp.select();
+      }
+    },
+    onNodeMoved: () => drawTopologyGraph(),
+  });
+}
+
+function drawDomain() {
+  if (!window.HyperTopology) return;
+  const proj = $("domainProjSelect").value;
+  const m = state.surfaceModel;
+  if (m) {
+    $("domainMeta").textContent = `${m.n_pants} connected pants · ${m.n_charts} chart(s) · ${proj === "disk" ? "Poincaré Disk 𝔻" : "Upper Half-Plane ℍ"}`;
+  }
+  window.HyperTopology.drawConnectedDomain($("domainCanvas"), m, state.domainView, {
+    proj,
+    showLabels: $("domainShowLabels").checked,
+    showTiling: $("domainTileToggle").checked,
+    highlightCuff: state.hoverHighlight?.type === "cuff" ? state.hoverHighlight.id : null,
+    highlightPants: state.hoverHighlight?.type === "pants" ? state.hoverHighlight.id : null,
+  });
+}
+
+/* ---------------- Solver Execution with SSE Streaming ---------------- */
+
+function closeEventSource() {
+  if (state.eventSource) {
+    state.eventSource.close();
+    state.eventSource = null;
   }
 }
 
 async function startRun() {
   collectConfigFromForm();
+  const useRaw = $("inpRunRaw").checked && $("sideTabRaw").classList.contains("active");
+
+  const payload = {
+    config: state.config,
+    base_run_id: state.activeRunId,
+    work_dir: state.activeWorkDir,
+  };
+  if (useRaw) {
+    payload.raw_text = $("rawNamelist").value;
+  }
+
   try {
-    const res = await apiPost("/api/run", { config: state.config });
+    const res = await apiPost("/api/run", payload);
+    closeEventSource();
     state.activeRunId = res.run_id;
-    state.logCursor = 0;
-    $("consoleLog").textContent = "";
-    $("consoleMeta").textContent = `Running in ${res.work_dir}`;
+    state.activeWorkDir = res.work_dir;
+    state.consoleEvents = [];
+    state.stderrCount = 0;
+    updateCliPreview(res.cli_preview);
+    updateAccordionSummaries();
+
+    appendConsoleEvent({ stream: "meta", text: `$ ${res.cli_preview}` });
+    appendConsoleEvent({ stream: "meta", text: `Workdir: ${res.work_dir}` });
+
+    $("consoleMeta").textContent = `Running (${res.run_id}) · ${res.work_dir}`;
     $("btnRun").classList.add("hidden");
     $("btnCancel").classList.remove("hidden");
     $("runBadge").textContent = "running";
     $("runBadge").classList.remove("hidden");
     switchMainTab("console");
-    pollRun();
+
+    connectRunStream(res.run_id);
   } catch (err) {
-    alert("Cannot start solver: " + err.message);
+    showToast(`Cannot start solver: ${err.message}`, "err", 5500);
+  }
+}
+
+function connectRunStream(runId) {
+  closeEventSource();
+  const es = new EventSource(`/api/run/${encodeURIComponent(runId)}/stream?since=0`);
+  state.eventSource = es;
+
+  es.addEventListener("log", (ev) => {
+    try {
+      const data = JSON.parse(ev.data);
+      appendConsoleEvent(data);
+    } catch {
+      // ignore malformed chunk
+    }
+  });
+
+  es.addEventListener("done", async (ev) => {
+    closeEventSource();
+    let info = { status: "completed", exit_code: 0, elapsed: 0, warnings: [] };
+    try {
+      info = JSON.parse(ev.data);
+    } catch {
+      // ignore
+    }
+    await handleRunFinished(runId, info);
+  });
+
+  es.onerror = () => {
+    // Fallback check via snapshot if SSE drops unexpectedly
+    closeEventSource();
+    setTimeout(async () => {
+      try {
+        const snap = await apiGet(`/api/run/${encodeURIComponent(runId)}`);
+        if (snap.status === "running" || snap.status === "starting") {
+          connectRunStream(runId);
+        } else {
+          await handleRunFinished(runId, snap);
+        }
+      } catch (err) {
+        $("btnRun").classList.remove("hidden");
+        $("btnCancel").classList.add("hidden");
+        $("runBadge").textContent = "disconnected";
+        showToast(`Lost connection to solver stream: ${err.message}`, "err");
+      }
+    }, 600);
+  };
+}
+
+async function handleRunFinished(runId, info) {
+  $("btnRun").classList.remove("hidden");
+  $("btnCancel").classList.add("hidden");
+  $("runBadge").textContent = info.status;
+  const elapsed = typeof info.elapsed === "number" ? `${info.elapsed.toFixed(2)}s` : "";
+  $("consoleMeta").textContent = `Status: ${info.status} (exit ${info.exit_code}) · ${elapsed} · ${state.activeWorkDir || ""}`;
+  appendConsoleEvent({ stream: "meta", text: `--- Process finished: status=${info.status}, exit_code=${info.exit_code}, elapsed=${elapsed} ---` });
+
+  if (info.status === "completed") {
+    try {
+      const res = await apiGet(`/api/run/${encodeURIComponent(runId)}/results`);
+      applyResults(res);
+      showToast(`Solver completed in ${elapsed} (${res.eigenvalues.length} eigenvalues).`, "ok");
+      if (res.eigenvalues.length > 0 || (res.sig?.rows?.length || 0) > 0) {
+        switchMainTab("spectrum");
+      }
+    } catch (err) {
+      showToast(`Failed to load results: ${err.message}`, "err");
+    }
+  } else if (info.status === "cancelled") {
+    showToast("Solver cancelled.", "warn");
+  } else {
+    showToast(`Solver failed with exit code ${info.exit_code}. Check Run Console.`, "err", 6000);
   }
 }
 
 async function cancelRun() {
   if (!state.activeRunId) return;
-  await apiPost(`/api/run/${state.activeRunId}/cancel`, {});
+  try {
+    await apiPost(`/api/run/${encodeURIComponent(state.activeRunId)}/cancel`, {});
+    showToast("Cancellation requested...", "warn");
+  } catch (err) {
+    showToast(`Cancel error: ${err.message}`, "err");
+  }
 }
 
-async function pollRun() {
-  if (!state.activeRunId) return;
-  try {
-    const snap = await apiGet(`/api/run/${state.activeRunId}?since=${state.logCursor}`);
-    if (snap.logs.length > 0) {
-      const logEl = $("consoleLog");
-      logEl.textContent += snap.logs.join("\n") + "\n";
-      logEl.scrollTop = logEl.scrollHeight;
-      state.logCursor = snap.total_logs;
-    }
-    $("consoleMeta").textContent = `Status: ${snap.status} · Elapsed: ${snap.elapsed.toFixed(1)}s · ${snap.work_dir}`;
-
-    if (snap.status === "running" || snap.status === "starting") {
-      state.pollTimer = setTimeout(pollRun, 350);
-    } else {
-      $("btnRun").classList.remove("hidden");
-      $("btnCancel").classList.add("hidden");
-      $("runBadge").textContent = snap.status;
-      if (snap.status === "completed") {
-        const res = await apiGet(`/api/run/${state.activeRunId}/results`);
-        applyResults(res);
-        switchMainTab("spectrum");
-      }
-    }
-  } catch (err) {
-    console.error(err);
+function appendConsoleEvent(evt) {
+  state.consoleEvents.push(evt);
+  if (evt.stream === "stderr" && evt.text.trim()) {
+    state.stderrCount++;
   }
+  updateStderrBadge();
+
+  if (state.consoleFilter === "stderr" && evt.stream !== "stderr") return;
+  const logEl = $("consoleLog");
+  const div = document.createElement("div");
+  div.className = `log-line ${evt.stream || "stdout"}`;
+  div.textContent = evt.text;
+  logEl.appendChild(div);
+  logEl.scrollTop = logEl.scrollHeight;
+}
+
+function setConsoleFilter(mode) {
+  state.consoleFilter = mode;
+  $("btnFilterAll").classList.toggle("active", mode === "all");
+  $("btnFilterStderr").classList.toggle("active", mode === "stderr");
+  renderConsoleLog();
+}
+
+function updateStderrBadge() {
+  const b = $("stderrCountBadge");
+  b.textContent = state.stderrCount;
+  b.classList.toggle("hidden", state.stderrCount === 0);
+}
+
+function renderConsoleLog() {
+  const logEl = $("consoleLog");
+  logEl.innerHTML = "";
+  const frag = document.createDocumentFragment();
+  for (const evt of state.consoleEvents) {
+    if (state.consoleFilter === "stderr" && evt.stream !== "stderr") continue;
+    const div = document.createElement("div");
+    div.className = `log-line ${evt.stream || "stdout"}`;
+    div.textContent = evt.text;
+    frag.appendChild(div);
+  }
+  logEl.appendChild(frag);
+  logEl.scrollTop = logEl.scrollHeight;
+  updateStderrBadge();
 }
 
 function applyResults(res) {
   state.results = res;
-  drawTopologyGraph();
-  drawDomain();
+  if (res.work_dir) state.activeWorkDir = res.work_dir;
+  if (res.surface_model) state.surfaceModel = res.surface_model;
+  updateAccordionSummaries();
+  renderSurfaceVisuals();
   renderEigenvalueTable();
   drawSigPlot();
   renderPsiFileList();
+  renderSolverWarnings(res.warnings || []);
+
+  const badge = $("eigCountBadge");
+  const cnt = (res.eigenvalues || []).length;
+  badge.textContent = cnt;
+  badge.classList.toggle("hidden", cnt === 0);
 }
 
-/* ---------------- Pants-Gluing Topology SVG ---------------- */
-
-const CUFF_PALETTE = [
-  "#60a5fa", "#34d399", "#f472b6", "#fbbf24", "#a78bfa",
-  "#22d3ee", "#fb7185", "#4ade80", "#f97316", "#c084fc",
-];
-
-function drawTopologyGraph() {
-  const svg = $("topologySvg");
-  const c = state.config;
-  if (!svg || !c) return;
-  const g = parseInt(c.genus, 10) || 2;
-  const nPants = 2 * g - 2;
-  const usesGeneral = Boolean(c.uses_general_mode) || g >= 3 || Number(c.chart_mode) !== 0;
-  const pants = usesGeneral ? (c.pants || []) : [[1, 3, 2], [1, 2, 3]];
-  const ell = usesGeneral ? (c.ell || []) : [c.ell1, c.ell2, c.ell3];
-  const twist = usesGeneral ? (c.twist || []) : [c.t1, c.t2, c.t3];
-
-  const W = 600, H = 460;
-  const cx = W / 2, cy = H / 2;
-  const R = nPants === 2 ? 125 : Math.min(165, 110 + nPants * 6);
-
-  const nodes = [];
-  for (let i = 0; i < nPants; i++) {
-    const ang = -Math.PI / 2 + (2 * Math.PI * i) / nPants;
-    nodes.push({
-      id: i,
-      x: cx + R * Math.cos(ang),
-      y: cy + R * Math.sin(ang),
-    });
-  }
-
-  // Group occurrences by cuff ID
-  const cuffEdges = new Map();
-  pants.forEach((col, pIdx) => {
-    (col || []).forEach((cid) => {
-      const id = parseInt(cid, 10);
-      if (!cuffEdges.has(id)) cuffEdges.set(id, []);
-      cuffEdges.get(id).push(pIdx);
-    });
-  });
-
-  // Track parallel edges between same pair (u, v) to fan them out
-  const pairCounts = new Map();
-  const svgParts = [];
-
-  cuffEdges.forEach((endpoints, cid) => {
-    if (endpoints.length !== 2) return;
-    const [u, v] = endpoints;
-    const color = CUFF_PALETTE[(cid - 1) % CUFF_PALETTE.length];
-    const len = ell[cid - 1] != null ? Number(ell[cid - 1]).toFixed(2) : "?";
-    const tw = twist[cid - 1] != null ? Number(twist[cid - 1]).toFixed(2) : "0";
-    const label = `c${cid} (${len}, τ=${tw})`;
-
-    if (u === v) {
-      // Self-loop (dumbbell handle)
-      const n = nodes[u];
-      const dx = n.x - cx, dy = n.y - cy;
-      const norm = Math.hypot(dx, dy) || 1;
-      const ux = dx / norm, uy = dy / norm;
-      const px = -uy, py = ux;
-      const c1x = n.x + ux * 75 + px * 42;
-      const c1y = n.y + uy * 75 + py * 42;
-      const c2x = n.x + ux * 75 - px * 42;
-      const c2y = n.y + uy * 75 - py * 42;
-      const lx = n.x + ux * 68;
-      const ly = n.y + uy * 68;
-      svgParts.push(`<path d="M ${n.x} ${n.y} C ${c1x} ${c1y}, ${c2x} ${c2y}, ${n.x} ${n.y}" fill="none" stroke="${color}" stroke-width="2.4" opacity="0.9"/>`);
-      svgParts.push(`<text x="${lx}" y="${ly}" fill="${color}" font-size="10.5" font-family="monospace" text-anchor="middle">${label}</text>`);
-      return;
-    }
-
-    const key = u < v ? `${u}-${v}` : `${v}-${u}`;
-    const idx = pairCounts.get(key) || 0;
-    pairCounts.set(key, idx + 1);
-
-    const n1 = nodes[u], n2 = nodes[v];
-    const mx = (n1.x + n2.x) / 2, my = (n1.y + n2.y) / 2;
-    const dx = n2.x - n1.x, dy = n2.y - n1.y;
-    const dist = Math.hypot(dx, dy) || 1;
-    const nx = -dy / dist, ny = dx / dist;
-    const offset = idx === 0 ? 0 : (idx % 2 === 1 ? 1 : -1) * Math.ceil(idx / 2) * 44;
-    const ctrlX = mx + nx * offset;
-    const ctrlY = my + ny * offset;
-    const lx = mx + nx * (offset * 0.55 + (offset === 0 ? 10 : 0));
-    const ly = my + ny * (offset * 0.55 + (offset === 0 ? -8 : 0));
-
-    svgParts.push(`<path d="M ${n1.x} ${n1.y} Q ${ctrlX} ${ctrlY} ${n2.x} ${n2.y}" fill="none" stroke="${color}" stroke-width="2.2" opacity="0.88"/>`);
-    svgParts.push(`<rect x="${lx - 42}" y="${ly - 9}" width="84" height="14" rx="3" fill="#0b0f16" opacity="0.82"/>`);
-    svgParts.push(`<text x="${lx}" y="${ly + 1}" fill="${color}" font-size="10" font-family="monospace" text-anchor="middle">${label}</text>`);
-  });
-
-  nodes.forEach((n) => {
-    svgParts.push(`<circle cx="${n.x}" cy="${n.y}" r="18" fill="#1e293b" stroke="#94a3b8" stroke-width="2"/>`);
-    svgParts.push(`<text x="${n.x}" y="${n.y + 4}" fill="#f8fafc" font-size="11.5" font-weight="700" font-family="sans-serif" text-anchor="middle">P${n.id + 1}</text>`);
-  });
-
-  svg.innerHTML = svgParts.join("");
-}
-
-/* ---------------- Canvas Pan/Zoom & Fundamental Domain ---------------- */
-
-function resetView(view) {
-  view.scale = 1;
-  view.ox = 0;
-  view.oy = 0;
-}
-
-function setupCanvasInteractions(canvasId, view, redraw) {
-  const canvas = $(canvasId);
-  canvas.addEventListener("wheel", (e) => {
-    e.preventDefault();
-    const factor = e.deltaY < 0 ? 1.12 : 1 / 1.12;
-    const rect = canvas.getBoundingClientRect();
-    const mx = e.clientX - rect.left;
-    const my = e.clientY - rect.top;
-    view.ox = mx - (mx - view.ox) * factor;
-    view.oy = my - (my - view.oy) * factor;
-    view.scale *= factor;
-    redraw();
-  }, { passive: false });
-
-  canvas.addEventListener("mousedown", (e) => {
-    view.dragging = true;
-    view.lx = e.clientX;
-    view.ly = e.clientY;
-  });
-  window.addEventListener("mousemove", (e) => {
-    if (!view.dragging) return;
-    view.ox += e.clientX - view.lx;
-    view.oy += e.clientY - view.ly;
-    view.lx = e.clientX;
-    view.ly = e.clientY;
-    redraw();
-  });
-  window.addEventListener("mouseup", () => {
-    view.dragging = false;
-  });
-}
-
-function fitCanvas(canvas) {
-  const dpr = window.devicePixelRatio || 1;
-  const rect = canvas.parentElement.getBoundingClientRect();
-  const w = Math.max(200, Math.floor(rect.width));
-  const h = Math.max(200, Math.floor(rect.height));
-  if (canvas.width !== w * dpr || canvas.height !== h * dpr) {
-    canvas.width = w * dpr;
-    canvas.height = h * dpr;
-  }
-  const ctx = canvas.getContext("2d");
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  return { ctx, w, h };
-}
-
-function drawDomain() {
-  const canvas = $("domainCanvas");
-  const { ctx, w, h } = fitCanvas(canvas);
-  ctx.clearRect(0, 0, w, h);
-
-  const proj = $("domainProjSelect").value;
-  const polys = state.results.domain?.polygons || [];
-  const hexBlocks = state.results.hexagons || [];
-
-  if (polys.length === 0 && hexBlocks.length === 0) {
-    ctx.fillStyle = "#64748b";
-    ctx.font = "13px sans-serif";
-    ctx.textAlign = "center";
-    ctx.fillText('Click "Preview Surface" or run the solver to visualize the fundamental domain.', w / 2, h / 2);
+function renderSolverWarnings(warnings) {
+  const el = $("solverWarningsBanner");
+  if (!warnings || warnings.length === 0) {
+    el.classList.add("hidden");
+    el.textContent = "";
     return;
   }
+  el.classList.remove("hidden");
+  el.innerHTML = `<strong>Solver warnings (${warnings.length}):</strong> ` +
+    warnings.slice(0, 4).map((w) => `<span>${escapeHtml(w)}</span>`).join(" · ") +
+    (warnings.length > 4 ? ` (+${warnings.length - 4} more in Run Console)` : "");
+}
 
-  $("domainMeta").textContent = `${polys.length} domain polygon(s) · ${hexBlocks.length} hexagon(s) · ${proj === "uhp" ? "Upper Half-Plane" : "Poincaré Disk"}`;
+function escapeHtml(s) {
+  return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
 
-  ctx.save();
-  ctx.translate(state.domainView.ox, state.domainView.oy);
-  ctx.scale(state.domainView.scale, state.domainView.scale);
+/* ---------------- Runs & Directory Browser Modal ---------------- */
 
-  if (proj === "disk") {
-    const rad = Math.min(w, h) * 0.42;
-    const cx = w / 2, cy = h / 2;
-    const toPx = (u, v) => [cx + u * rad, cy - v * rad];
-
-    // Unit disk boundary
-    ctx.beginPath();
-    ctx.arc(cx, cy, rad, 0, Math.PI * 2);
-    ctx.fillStyle = "#0f172a";
-    ctx.fill();
-    ctx.strokeStyle = "#475569";
-    ctx.lineWidth = 1.5 / state.domainView.scale;
-    ctx.stroke();
-
-    // Draw polygons
-    polys.forEach((poly, pIdx) => {
-      const color = CUFF_PALETTE[pIdx % CUFF_PALETTE.length];
-      ctx.beginPath();
-      let started = false;
-      for (let i = 0; i < poly.length; i++) {
-        const [x1, y1] = poly[i];
-        const [x2, y2] = poly[(i + 1) % poly.length];
-        const gPts = uhpGeodesicPoints(x1, y1, x2, y2, 20);
-        for (const [gx, gy] of gPts) {
-          const [u, v] = uhpToDisk(gx, gy);
-          const [px, py] = toPx(u, v);
-          if (!started) { ctx.moveTo(px, py); started = true; }
-          else ctx.lineTo(px, py);
-        }
-      }
-      ctx.closePath();
-      ctx.fillStyle = color + "24";
-      ctx.fill();
-      ctx.strokeStyle = color;
-      ctx.lineWidth = 1.8 / state.domainView.scale;
-      ctx.stroke();
+async function openLoadDirModal() {
+  $("loadDirModal").classList.remove("hidden");
+  $("loadDirInput").value = state.activeWorkDir || state.browsePath || "";
+  try {
+    const res = await apiGet("/api/runs");
+    const list = $("recentRunsList");
+    list.innerHTML = "";
+    if (!res.runs || res.runs.length === 0) {
+      list.innerHTML = '<div class="empty-cell">No saved runs in .gui_runs/ yet.</div>';
+      return;
+    }
+    res.runs.forEach((r) => {
+      const item = document.createElement("div");
+      item.className = "run-item";
+      const dt = r.mtime ? new Date(r.mtime * 1000).toLocaleString() : "";
+      item.innerHTML = `
+        <div>
+          <div class="run-item-title">${escapeHtml(r.run_id)}</div>
+          <div class="run-item-sub">${escapeHtml(r.work_dir)}</div>
+        </div>
+        <div style="text-align:right">
+          <div class="status-pill ${r.status === "completed" || r.status === "saved" ? "ok" : ""}">${escapeHtml(r.status)}</div>
+          <div class="run-item-sub">${dt}</div>
+        </div>
+      `;
+      item.addEventListener("click", () => loadDirectory(r.work_dir));
+      list.appendChild(item);
     });
-  } else {
-    // UHP bounding box from polygons
-    let xmin = Infinity, xmax = -Infinity, ymin = 0, ymax = 0;
-    polys.forEach((poly) => poly.forEach(([x, y]) => {
-      if (x < xmin) xmin = x;
-      if (x > xmax) xmax = x;
-      if (y > ymax) ymax = y;
-    }));
-    if (!Number.isFinite(xmin)) { xmin = -5; xmax = 5; ymax = 5; }
-    const padX = (xmax - xmin) * 0.15 || 1;
-    xmin -= padX; xmax += padX;
-    ymax = Math.max(ymax * 1.12, 1.0);
-    const spanX = xmax - xmin;
-    const scale = Math.min((w - 50) / spanX, (h - 50) / ymax);
-    const ox = (w - spanX * scale) / 2 - xmin * scale;
-    const oy = h - 30;
-    const toPx = (x, y) => [ox + x * scale, oy - y * scale];
-
-    // Real axis y = 0
-    ctx.beginPath();
-    ctx.moveTo(0, oy);
-    ctx.lineTo(w, oy);
-    ctx.strokeStyle = "#475569";
-    ctx.lineWidth = 1.2 / state.domainView.scale;
-    ctx.stroke();
-
-    // Hexagon circles (faint)
-    hexBlocks.forEach((block) => {
-      block.forEach((item) => {
-        if (item.r > 0 && item.r < 1e4) {
-          const [px, py] = toPx(item.cx, 0);
-          ctx.beginPath();
-          ctx.arc(px, py, item.r * scale, Math.PI, 0, false);
-          ctx.strokeStyle = "rgba(148, 163, 184, 0.25)";
-          ctx.lineWidth = 1 / state.domainView.scale;
-          ctx.stroke();
-        }
-      });
-    });
-
-    // Domain polygons
-    polys.forEach((poly, pIdx) => {
-      const color = CUFF_PALETTE[pIdx % CUFF_PALETTE.length];
-      ctx.beginPath();
-      let started = false;
-      for (let i = 0; i < poly.length; i++) {
-        const [x1, y1] = poly[i];
-        const [x2, y2] = poly[(i + 1) % poly.length];
-        const gPts = uhpGeodesicPoints(x1, y1, x2, y2, 20);
-        for (const [gx, gy] of gPts) {
-          const [px, py] = toPx(gx, gy);
-          if (!started) { ctx.moveTo(px, py); started = true; }
-          else ctx.lineTo(px, py);
-        }
-      }
-      ctx.closePath();
-      ctx.fillStyle = color + "26";
-      ctx.fill();
-      ctx.strokeStyle = color;
-      ctx.lineWidth = 2 / state.domainView.scale;
-      ctx.stroke();
-    });
+  } catch (err) {
+    showToast(`Could not load recent runs: ${err.message}`, "err");
   }
+}
 
-  ctx.restore();
+async function browseDirectories(dirPath) {
+  try {
+    const res = await apiGet(`/api/browse-dirs?path=${encodeURIComponent(dirPath || "")}`);
+    state.browsePath = res.current;
+    $("loadDirInput").value = res.current;
+    $("btnBrowseUp").dataset.parent = res.parent || "";
+    $("btnBrowseUp").disabled = !res.parent;
+
+    const list = $("browseDirList");
+    list.innerHTML = "";
+    if (res.subdirs.length === 0) {
+      list.innerHTML = '<div class="empty-cell">No subdirectories here. Click "Load Selected Path" to load this folder.</div>';
+      return;
+    }
+    res.subdirs.forEach((d) => {
+      const item = document.createElement("div");
+      item.className = "run-item";
+      item.innerHTML = `
+        <div class="run-item-title">📁 ${escapeHtml(d.name)}</div>
+        <div>${d.has_outputs ? '<span class="status-pill ok">has outputs</span>' : ""}</div>
+      `;
+      item.addEventListener("click", () => browseDirectories(d.path));
+      item.addEventListener("dblclick", () => loadDirectory(d.path));
+      list.appendChild(item);
+    });
+  } catch (err) {
+    showToast(`Browse error: ${err.message}`, "err");
+  }
+}
+
+async function loadDirectory(dir) {
+  try {
+    const res = await apiPost("/api/load-directory", { dir });
+    $("loadDirModal").classList.add("hidden");
+    state.activeWorkDir = res.work_dir;
+    if (res.config) {
+      state.config = res.config;
+      state.validation = res.validation || { valid: true, errors: [], warnings: [] };
+      $("rawNamelist").value = res.raw_text || "";
+      updateCliPreview(res.cli_preview);
+      renderFormFromConfig();
+    }
+    applyResults(res);
+    showToast(`Loaded directory ${dir}`, "ok");
+    switchMainTab("spectrum");
+  } catch (err) {
+    showToast(`Error loading directory: ${err.message}`, "err", 5000);
+  }
 }
 
 /* ---------------- Eigenvalue Table & Sigma Plot ---------------- */
@@ -909,18 +1127,19 @@ function renderEigenvalueTable() {
   const tbody = $("eigTable").querySelector("tbody");
   tbody.innerHTML = "";
 
+  $("eigWorkDirLabel").textContent = state.results.work_dir || "No run loaded";
   $("statCount").textContent = rows.length;
   const totalMult = rows.reduce((acc, r) => acc + (r.mult ?? 1), 0);
   $("statMult").textContent = rows.length ? totalMult : 0;
 
   if (state.results.weyl_check) {
-    const m = state.results.weyl_check.match(/Weyl.*?([0-9.]+)\s*$/i);
+    const m = state.results.weyl_check.match(/~?\s*([0-9.]+)\s*modes/i);
     $("statWeyl").textContent = m ? m[1] : state.results.weyl_check.replace("Weyl check:", "").trim();
   } else {
     const g = state.config?.genus ?? 2;
     const l0 = state.config?.lam0 ?? 0;
     const l1 = state.config?.lam1 ?? 20;
-    $("statWeyl").textContent = ((g - 1) * (l1 - l0)).toFixed(1);
+    $("statWeyl").textContent = ((g - 1) * Math.max(0, l1 - l0)).toFixed(1);
   }
 
   const errs = rows.map((r) => r.err_primary).filter((x) => x != null && Number.isFinite(x));
@@ -959,7 +1178,10 @@ function renderEigenvalueTable() {
 
 function exportEigenvaluesCsv() {
   const rows = state.results.eigenvalues || [];
-  if (!rows.length) return;
+  if (!rows.length) {
+    showToast("No eigenvalues to export.", "warn");
+    return;
+  }
   const header = "index,lambda,mult,sigma_1,err_primary,gap_ratio,gram_min,fine_ratio\n";
   const body = rows.map((r) => [
     r.index, r.lambda, r.mult ?? "", r.sigma_1 ?? "", r.err_primary ?? "",
@@ -970,6 +1192,20 @@ function exportEigenvaluesCsv() {
   a.href = URL.createObjectURL(blob);
   a.download = "hypermodes_eigenvalues.csv";
   a.click();
+}
+
+function fitCanvas(canvas) {
+  const dpr = window.devicePixelRatio || 1;
+  const rect = canvas.parentElement.getBoundingClientRect();
+  const w = Math.max(200, Math.floor(rect.width));
+  const h = Math.max(200, Math.floor(rect.height));
+  if (canvas.width !== w * dpr || canvas.height !== h * dpr) {
+    canvas.width = w * dpr;
+    canvas.height = h * dpr;
+  }
+  const ctx = canvas.getContext("2d");
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  return { ctx, w, h };
 }
 
 function drawSigPlot() {
@@ -986,7 +1222,7 @@ function drawSigPlot() {
     return;
   }
 
-  const pad = { l: 52, r: 16, t: 18, b: 32 };
+  const pad = { l: 54, r: 18, t: 20, b: 34 };
   const pw = w - pad.l - pad.r;
   const ph = h - pad.t - pad.b;
 
@@ -1000,7 +1236,6 @@ function drawSigPlot() {
   const xPx = (l) => pad.l + ((l - lmin) / (lmax - lmin || 1)) * pw;
   const yPx = (lg) => pad.t + ((ymax - lg) / (ymax - ymin || 1)) * ph;
 
-  // Grid lines
   ctx.strokeStyle = "#1e293b";
   ctx.lineWidth = 1;
   ctx.fillStyle = "#94a3b8";
@@ -1019,7 +1254,6 @@ function drawSigPlot() {
     ctx.beginPath(); ctx.moveTo(px, pad.t); ctx.lineTo(px, h - pad.b); ctx.stroke();
   });
 
-  // sig0 line
   const sig0 = state.config?.sig0 ?? 0.1;
   if (sig0 > 0) {
     const py = yPx(Math.log10(sig0));
@@ -1029,7 +1263,6 @@ function drawSigPlot() {
     ctx.setLineDash([]);
   }
 
-  // Curve
   ctx.beginPath();
   rows.forEach((r, i) => {
     const px = xPx(r.lambda);
@@ -1038,10 +1271,9 @@ function drawSigPlot() {
     else ctx.lineTo(px, py);
   });
   ctx.strokeStyle = "#3b82f6";
-  ctx.lineWidth = 1.6;
+  ctx.lineWidth = 1.7;
   ctx.stroke();
 
-  // X axis labels
   ctx.fillStyle = "#94a3b8";
   ctx.textAlign = "center";
   for (let k = 0; k <= 5; k++) {
@@ -1050,34 +1282,55 @@ function drawSigPlot() {
   }
 }
 
-function onSigHover(e) {
+function getSigNearest(e) {
   const rows = state.results.sig?.rows || [];
-  if (!rows.length) return;
+  if (!rows.length) return null;
   const rect = $("sigCanvas").getBoundingClientRect();
   const mx = e.clientX - rect.left;
-  const padL = 52, padR = 16;
+  const padL = 54, padR = 18;
   const pw = rect.width - padL - padR;
   const lmin = rows[0].lambda, lmax = rows[rows.length - 1].lambda;
   const targetL = lmin + ((mx - padL) / (pw || 1)) * (lmax - lmin);
-  const best = rows.reduce((a, b) => (Math.abs(b.lambda - targetL) < Math.abs(a.lambda - targetL) ? b : a));
+  return rows.reduce((a, b) => (Math.abs(b.lambda - targetL) < Math.abs(a.lambda - targetL) ? b : a));
+}
+
+function onSigHover(e) {
+  const best = getSigNearest(e);
+  if (!best) return;
   $("sigHoverInfo").textContent = `λ = ${best.lambda.toFixed(6)} · σ₁ = ${(best.sigmas[0] ?? 0).toExponential(4)}`;
 }
 
-/* ---------------- Eigenfunction Plotter (task=5) ---------------- */
+function onSigClick(e) {
+  const best = getSigNearest(e);
+  if (!best) return;
+  $("psiLambdaInput").value = best.lambda.toFixed(8);
+  showToast(`Copied λ = ${best.lambda.toFixed(6)} to Eigenfunction Plotter.`, "ok");
+}
+
+/* ---------------- Eigenfunction Plotter (Full Poincare Disk Tiling + UHP) ---------------- */
 
 async function computeAndPlotEigenfunction(lam) {
   collectConfigFromForm();
-  $("psiStatus").textContent = `Running task=5 for λ = ${lam.toFixed(8)}...`;
+  const preset = $("psiDlPreset").value;
+  const dl = preset === "custom" ? (parseFloatOrNull($("inpDl").value) ?? 0.08) : parseFloat(preset);
+
+  $("psiBusyOverlay").classList.remove("hidden");
+  $("psiBusyText").textContent = `Evaluating task=5 at λ = ${lam.toFixed(8)} (dl = ${dl})...`;
+  $("psiStatus").textContent = `Computing λ = ${lam.toFixed(8)}...`;
+
   try {
     const res = await apiPost("/api/plot-eigenfunction", {
       config: state.config,
       lambda: lam,
-      dl: parseFloat($("inpDl").value) || 0.15,
+      dl,
       run_id: state.activeRunId,
     });
     loadPsiData(res, lam);
   } catch (err) {
     $("psiStatus").textContent = `Error: ${err.message}`;
+    showToast(`Eigenfunction plot failed: ${err.message}`, "err", 5500);
+  } finally {
+    $("psiBusyOverlay").classList.add("hidden");
   }
 }
 
@@ -1090,11 +1343,15 @@ function renderPsiFileList() {
     btn.className = "btn btn-xs btn-secondary";
     btn.textContent = `${item.file} (${item.lambda.toFixed(4)})`;
     btn.addEventListener("click", async () => {
-      const q = state.activeRunId
-        ? `run_id=${encodeURIComponent(state.activeRunId)}&file=${encodeURIComponent(item.file)}`
-        : `dir=${encodeURIComponent(state.results.work_dir)}&file=${encodeURIComponent(item.file)}`;
-      const psi = await apiGet(`/api/psi?${q}`);
-      loadPsiData(psi, item.lambda);
+      try {
+        const q = state.activeRunId
+          ? `run_id=${encodeURIComponent(state.activeRunId)}&file=${encodeURIComponent(item.file)}`
+          : `dir=${encodeURIComponent(state.results.work_dir)}&file=${encodeURIComponent(item.file)}`;
+        const psi = await apiGet(`/api/psi?${q}`);
+        loadPsiData(psi, item.lambda);
+      } catch (err) {
+        showToast(`Failed to load ${item.file}: ${err.message}`, "err");
+      }
     });
     container.appendChild(btn);
   });
@@ -1103,6 +1360,7 @@ function renderPsiFileList() {
 function loadPsiData(psi, lam) {
   state.psi = psi;
   state.psiMode = 0;
+  state.psiRecenter = { u: 0, v: 0 };
   const sel = $("psiModeSelect");
   sel.innerHTML = "";
   for (let m = 0; m < (psi.n_modes || 1); m++) {
@@ -1111,187 +1369,138 @@ function loadPsiData(psi, lam) {
     opt.textContent = `Mode ${m + 1}`;
     sel.appendChild(opt);
   }
-  $("psiStatus").textContent = `λ = ${Number(lam).toFixed(8)} · ${psi.n_points} grid points · ${psi.n_modes} mode(s)`;
+  const nIn = psi.n_inside ?? psi.n_points;
+  $("psiStatus").textContent = `λ = ${Number(lam).toFixed(8)} · ${nIn.toLocaleString()} domain samples · ${psi.n_modes} mode(s)`;
   resetView(state.psiView);
-  drawPsi();
+  drawPsi(false);
 }
 
-function colormapColor(t, cmap) {
-  // t in [0, 1]
-  t = Math.max(0, Math.min(1, t));
-  if (cmap === "rdbu") {
-    // Blue (0) -> White (0.5) -> Red (1)
-    if (t < 0.5) {
-      const s = t * 2;
-      return [Math.round(33 + s * 222), Math.round(102 + s * 153), Math.round(172 + s * 83)];
-    }
-    const s = (t - 0.5) * 2;
-    return [Math.round(255 - s * 77), Math.round(255 - s * 231), Math.round(255 - s * 212)];
-  }
-  if (cmap === "plasma") {
-    const r = Math.round(255 * Math.min(1, 0.05 + 1.15 * t));
-    const g = Math.round(255 * Math.pow(t, 1.8));
-    const b = Math.round(255 * (0.55 - 0.5 * Math.abs(t - 0.35)));
-    return [r, Math.max(0, g), Math.max(0, b)];
-  }
-  // Viridis-like
-  const r = Math.round(255 * Math.max(0, Math.min(1, -0.3 + 1.3 * t)));
-  const g = Math.round(255 * Math.sin(t * Math.PI * 0.85));
-  const b = Math.round(255 * (0.55 - 0.45 * t));
-  return [r, g, b];
-}
-
-function drawPsi() {
+function drawPsi(interactive = false) {
   const canvas = $("psiCanvas");
-  const { ctx, w, h } = fitCanvas(canvas);
-  ctx.clearRect(0, 0, w, h);
-
   const psi = state.psi;
-  if (!psi || !psi.n_points) {
+  if (!psi || !psi.n_modes) {
+    const { ctx, w, h } = fitCanvas(canvas);
+    ctx.clearRect(0, 0, w, h);
     ctx.fillStyle = "#64748b";
     ctx.font = "13px sans-serif";
     ctx.textAlign = "center";
-    ctx.fillText('Select an eigenvalue in "Eigenvalues & Spectrum" and click "Plot ψ".', w / 2, h / 2);
+    ctx.fillText('Select an eigenvalue in "Eigenvalues & Spectrum" ("Plot ψ") or enter λ above.', w / 2, h / 2);
     return;
   }
 
-  const vals = psi.values[state.psiMode] || [];
-  const maxAbs = psi.mode_stats[state.psiMode]?.max_abs || 1.0;
   const cmap = $("psiCmapSelect").value;
   const proj = $("psiProjSelect").value;
   const showNodal = $("psiNodalToggle").checked;
   const showDomain = $("psiDomainToggle").checked;
+  const showTilingGrid = $("psiTilingToggle").checked;
+  const maxAbs = psi.mode_stats?.[state.psiMode]?.max_abs || 1.0;
+
+  if ((proj === "disk_full" || proj === "disk_domain") && psi.tiler && psi.pants_grids && window.HyperDiskTiler) {
+    const info = window.HyperDiskTiler.renderPsiDisk(canvas, psi, state.psiMode, state.psiView, {
+      fullTiling: proj === "disk_full",
+      cmap,
+      showNodal,
+      showDomain,
+      showTilingGrid,
+      recenter: state.psiRecenter,
+      interactive,
+    });
+    $("psiRenderMeta").textContent = `${proj === "disk_full" ? "Tiled 𝔻" : "Domain 𝔻"} · ${info.elapsedMs.toFixed(0)} ms`;
+  } else {
+    drawPsiUhp(canvas, psi, state.psiMode, cmap, showNodal, showDomain);
+    $("psiRenderMeta").textContent = "Upper Half-Plane ℍ";
+  }
+
+  drawColorbar(cmap, maxAbs);
+}
+
+function drawPsiUhp(canvas, psi, modeIdx, cmap, showNodal, showDomain) {
+  const { ctx, w, h } = fitCanvas(canvas);
+  ctx.clearRect(0, 0, w, h);
+
+  const grids = window.HyperDiskTiler.decodePsiGrids(psi);
+  const maxAbs = psi.mode_stats?.[modeIdx]?.max_abs || 1.0;
+  if (!grids.length) return;
+
+  // Compute global UHP bounds using each grid's x_offset so multi-chart panels display side-by-side cleanly
+  let xmin = Infinity, xmax = -Infinity, ymax = 0;
+  grids.forEach((g) => {
+    if (!g.nx || !g.ny) return;
+    const x0 = g.x0 + g.x_offset;
+    const x1 = x0 + (g.nx - 1) * g.dx;
+    const y1 = g.y0 + (g.ny - 1) * g.dy;
+    xmin = Math.min(xmin, x0);
+    xmax = Math.max(xmax, x1);
+    ymax = Math.max(ymax, y1);
+  });
+  if (!Number.isFinite(xmin)) return;
+
+  const spanX = (xmax - xmin) + (psi.dx || 0.1);
+  const spanY = ymax + (psi.dy || 0.1);
+  const scale = Math.min((w - 50) / spanX, (h - 50) / spanY);
+  const ox = (w - spanX * scale) / 2 - xmin * scale;
+  const oy = h - 25;
+  const toPx = (x, y) => [ox + x * scale, oy - y * scale];
 
   ctx.save();
   ctx.translate(state.psiView.ox, state.psiView.oy);
   ctx.scale(state.psiView.scale, state.psiView.scale);
 
-  const dx = psi.dx || 0.1;
-  const dy = psi.dy || dx;
+  grids.forEach((g) => {
+    const arr = g.modes[modeIdx];
+    if (!arr || !g.nx || !g.ny) return;
+    const cellW = g.dx * scale + 0.7;
+    const cellH = g.dy * scale + 0.7;
 
-  if (proj === "disk") {
-    const rad = Math.min(w, h) * 0.42;
-    const cx = w / 2, cy = h / 2;
-    const toPx = (u, v) => [cx + u * rad, cy - v * rad];
+    for (let iy = 0; iy < g.ny; iy++) {
+      const y = g.y0 + iy * g.dy;
+      const rowOff = iy * g.nx;
+      for (let ix = 0; ix < g.nx; ix++) {
+        const val = arr[rowOff + ix];
+        if (Number.isNaN(val)) continue;
+        const x = g.x0 + g.x_offset + ix * g.dx;
+        const t = cmap === "rdbu" || cmap === "twilight"
+          ? 0.5 + 0.5 * (val / maxAbs)
+          : Math.abs(val) / maxAbs;
+        const [r, gg, b] = window.HyperDiskTiler.colormapRgb(t, cmap);
+        const [px, py] = toPx(x - g.dx / 2, y + g.dy / 2);
+        ctx.fillStyle = `rgb(${r},${gg},${b})`;
+        ctx.fillRect(px, py, cellW, cellH);
 
-    ctx.beginPath();
-    ctx.arc(cx, cy, rad, 0, Math.PI * 2);
-    ctx.fillStyle = "#0b1120";
-    ctx.fill();
-
-    for (let i = 0; i < psi.n_points; i++) {
-      const val = vals[i];
-      if (val === 0) continue;
-      const x = psi.x[i], y = psi.y[i];
-      const t = cmap === "rdbu" ? 0.5 + 0.5 * (val / maxAbs) : Math.abs(val) / maxAbs;
-      const [r, g, b] = colormapColor(t, cmap);
-      ctx.fillStyle = `rgb(${r},${g},${b})`;
-
-      const corners = [
-        uhpToDisk(x - dx / 2, Math.max(1e-4, y - dy / 2)),
-        uhpToDisk(x + dx / 2, Math.max(1e-4, y - dy / 2)),
-        uhpToDisk(x + dx / 2, y + dy / 2),
-        uhpToDisk(x - dx / 2, y + dy / 2),
-      ].map(([u, v]) => toPx(u, v));
-
-      ctx.beginPath();
-      ctx.moveTo(corners[0][0], corners[0][1]);
-      ctx.lineTo(corners[1][0], corners[1][1]);
-      ctx.lineTo(corners[2][0], corners[2][1]);
-      ctx.lineTo(corners[3][0], corners[3][1]);
-      ctx.closePath();
-      ctx.fill();
-    }
-
-    if (showDomain) {
-      const polys = psi.domain?.polygons || state.results.domain?.polygons || [];
-      polys.forEach((poly) => {
-        ctx.beginPath();
-        let started = false;
-        for (let i = 0; i < poly.length; i++) {
-          const [x1, y1] = poly[i];
-          const [x2, y2] = poly[(i + 1) % poly.length];
-          for (const [gx, gy] of uhpGeodesicPoints(x1, y1, x2, y2, 20)) {
-            const [u, v] = uhpToDisk(gx, gy);
-            const [px, py] = toPx(u, v);
-            if (!started) { ctx.moveTo(px, py); started = true; }
-            else ctx.lineTo(px, py);
+        if (showNodal) {
+          const vr = ix + 1 < g.nx ? arr[rowOff + ix + 1] : NaN;
+          const vu = iy + 1 < g.ny ? arr[rowOff + g.nx + ix] : NaN;
+          if ((!Number.isNaN(vr) && val * vr < 0) || (!Number.isNaN(vu) && val * vu < 0)) {
+            const [nx, ny] = toPx(x, y);
+            ctx.fillStyle = "rgba(10,14,22,0.9)";
+            ctx.fillRect(nx - 1, ny - 1, 2.2, 2.2);
           }
-        }
-        ctx.closePath();
-        ctx.strokeStyle = "rgba(255,255,255,0.75)";
-        ctx.lineWidth = 1.6 / state.psiView.scale;
-        ctx.stroke();
-      });
-    }
-  } else {
-    const { xmin, xmax, ymax } = psi.bounds;
-    const spanX = (xmax - xmin) + dx;
-    const spanY = ymax + dy;
-    const scale = Math.min((w - 50) / spanX, (h - 50) / spanY);
-    const ox = (w - spanX * scale) / 2 - (xmin - dx / 2) * scale;
-    const oy = h - 25;
-    const toPx = (x, y) => [ox + x * scale, oy - y * scale];
-
-    const cellW = dx * scale + 0.6;
-    const cellH = dy * scale + 0.6;
-
-    // Build lookup for nodal lines
-    const gridMap = showNodal ? new Map() : null;
-
-    for (let i = 0; i < psi.n_points; i++) {
-      const val = vals[i];
-      if (val === 0) continue;
-      const x = psi.x[i], y = psi.y[i];
-      if (gridMap) gridMap.set(`${Math.round(x / dx)},${Math.round(y / dy)}`, val);
-      const t = cmap === "rdbu" ? 0.5 + 0.5 * (val / maxAbs) : Math.abs(val) / maxAbs;
-      const [r, g, b] = colormapColor(t, cmap);
-      const [px, py] = toPx(x - dx / 2, y + dy / 2);
-      ctx.fillStyle = `rgb(${r},${g},${b})`;
-      ctx.fillRect(px, py, cellW, cellH);
-    }
-
-    if (showNodal && gridMap) {
-      ctx.fillStyle = "rgba(15, 23, 42, 0.9)";
-      for (let i = 0; i < psi.n_points; i++) {
-        const val = vals[i];
-        if (val === 0) continue;
-        const ix = Math.round(psi.x[i] / dx);
-        const iy = Math.round(psi.y[i] / dy);
-        const right = gridMap.get(`${ix + 1},${iy}`);
-        const up = gridMap.get(`${ix},${iy + 1}`);
-        if ((right !== undefined && right !== 0 && val * right < 0) ||
-            (up !== undefined && up !== 0 && val * up < 0)) {
-          const [px, py] = toPx(psi.x[i], psi.y[i]);
-          ctx.fillRect(px - 1, py - 1, 2.2, 2.2);
         }
       }
     }
+  });
 
-    if (showDomain) {
-      const polys = psi.domain?.polygons || state.results.domain?.polygons || [];
-      polys.forEach((poly) => {
-        ctx.beginPath();
-        let started = false;
-        for (let i = 0; i < poly.length; i++) {
-          const [x1, y1] = poly[i];
-          const [x2, y2] = poly[(i + 1) % poly.length];
-          for (const [gx, gy] of uhpGeodesicPoints(x1, y1, x2, y2, 20)) {
-            const [px, py] = toPx(gx, gy);
-            if (!started) { ctx.moveTo(px, py); started = true; }
-            else ctx.lineTo(px, py);
-          }
+  if (showDomain && psi.domain?.polygons) {
+    psi.domain.polygons.forEach((poly) => {
+      ctx.beginPath();
+      let started = false;
+      for (let i = 0; i < poly.length; i++) {
+        const [x1, y1] = poly[i];
+        const [x2, y2] = poly[(i + 1) % poly.length];
+        for (const [gx, gy] of window.HyperTopology.uhpGeodesicPoints(x1, y1, x2, y2, 18)) {
+          const [px, py] = toPx(gx, gy);
+          if (!started) { ctx.moveTo(px, py); started = true; }
+          else ctx.lineTo(px, py);
         }
-        ctx.closePath();
-        ctx.strokeStyle = "rgba(255,255,255,0.75)";
-        ctx.lineWidth = 1.6 / state.psiView.scale;
-        ctx.stroke();
-      });
-    }
+      }
+      ctx.closePath();
+      ctx.strokeStyle = "rgba(255,255,255,0.65)";
+      ctx.lineWidth = 1.4 / state.psiView.scale;
+      ctx.stroke();
+    });
   }
 
   ctx.restore();
-  drawColorbar(cmap, maxAbs);
 }
 
 function drawColorbar(cmap, maxAbs) {
@@ -1303,7 +1512,7 @@ function drawColorbar(cmap, maxAbs) {
   const barX = 6, barW = 16, barY = 14, barH = h - 28;
   for (let y = 0; y < barH; y++) {
     const t = 1 - y / barH;
-    const [r, g, b] = colormapColor(t, cmap);
+    const [r, g, b] = window.HyperDiskTiler.colormapRgb(t, cmap);
     ctx.fillStyle = `rgb(${r},${g},${b})`;
     ctx.fillRect(barX, barY + y, barW, 1);
   }
@@ -1313,39 +1522,96 @@ function drawColorbar(cmap, maxAbs) {
   ctx.fillStyle = "#cbd5e1";
   ctx.font = "10px monospace";
   ctx.textAlign = "left";
+  const div = cmap === "rdbu" || cmap === "twilight";
   ctx.fillText(`+${maxAbs.toFixed(2)}`, 26, barY + 6);
-  ctx.fillText(cmap === "rdbu" ? "0.00" : `${(maxAbs / 2).toFixed(2)}`, 26, barY + barH / 2 + 3);
-  ctx.fillText(cmap === "rdbu" ? `-${maxAbs.toFixed(2)}` : "0.00", 26, barY + barH);
+  ctx.fillText(div ? "0.00" : `${(maxAbs / 2).toFixed(2)}`, 26, barY + barH / 2 + 3);
+  ctx.fillText(div ? `-${maxAbs.toFixed(2)}` : "0.00", 26, barY + barH);
 }
 
 function onPsiHover(e) {
   const psi = state.psi;
-  if (!psi || !psi.n_points || $("psiProjSelect").value !== "uhp") return;
+  if (!psi || !psi.n_modes) return;
+  const proj = $("psiProjSelect").value;
+  if ((proj === "disk_full" || proj === "disk_domain") && psi.tiler && window.HyperDiskTiler) {
+    const rect = $("psiCanvas").getBoundingClientRect();
+    const res = window.HyperDiskTiler.queryPsiDisk(
+      $("psiCanvas"), psi, state.psiMode, state.psiView,
+      { recenter: state.psiRecenter },
+      e.clientX - rect.left, e.clientY - rect.top
+    );
+    if (res && !Number.isNaN(res.val)) {
+      $("psiHoverReadout").innerHTML =
+        `<div>w: (${res.u.toFixed(2)}, ${res.v.toFixed(2)})</div>` +
+        `<div>P${res.pants_id + 1} (d=${res.steps})</div>` +
+        `<div>ψ: ${res.val.toExponential(3)}</div>`;
+    }
+  }
+}
+
+function onPsiDoubleClick(e) {
+  const proj = $("psiProjSelect").value;
+  if (proj !== "disk_full" && proj !== "disk_domain") return;
   const canvas = $("psiCanvas");
   const rect = canvas.getBoundingClientRect();
-  const mx = (e.clientX - rect.left - state.psiView.ox) / state.psiView.scale;
-  const my = (e.clientY - rect.top - state.psiView.oy) / state.psiView.scale;
+  const w = rect.width, h = rect.height;
+  const rad = Math.min(w, h) * 0.455;
+  const cx = w / 2, cy = h / 2;
+  const invScale = 1.0 / (state.psiView.scale * rad);
+  const u0 = (e.clientX - rect.left - (state.psiView.ox + cx * state.psiView.scale)) * invScale;
+  const v0 = ((state.psiView.oy + cy * state.psiView.scale) - (e.clientY - rect.top)) * invScale;
+  if (u0 * u0 + v0 * v0 >= 0.96 * 0.96) return;
 
-  const dx = psi.dx || 0.1, dy = psi.dy || dx;
-  const { xmin, xmax, ymax } = psi.bounds;
-  const spanX = (xmax - xmin) + dx;
-  const spanY = ymax + dy;
-  const scale = Math.min((rect.width - 50) / spanX, (rect.height - 50) / spanY);
-  const ox = (rect.width - spanX * scale) / 2 - (xmin - dx / 2) * scale;
-  const oy = rect.height - 25;
+  // Compose Mobius recenter so clicked point moves smoothly to the center of D
+  const [nu, nv] = window.HyperDiskTiler.diskRecenter(u0, v0, state.psiRecenter.u, state.psiRecenter.v);
+  state.psiRecenter = { u: nu, v: nv };
+  resetView(state.psiView);
+  drawPsi(false);
+}
 
-  const x = (mx - ox) / scale;
-  const y = (oy - my) / scale;
-  // Find nearest grid point
-  let bestIdx = -1, bestD2 = Infinity;
-  for (let i = 0; i < psi.n_points; i++) {
-    const d2 = (psi.x[i] - x) ** 2 + (psi.y[i] - y) ** 2;
-    if (d2 < bestD2) { bestD2 = d2; bestIdx = i; }
-  }
-  if (bestIdx >= 0 && bestD2 < (dx * dx + dy * dy)) {
-    const val = psi.values[state.psiMode][bestIdx];
-    $("psiHoverReadout").innerHTML = `<div>x: ${psi.x[bestIdx].toFixed(3)}</div><div>y: ${psi.y[bestIdx].toFixed(3)}</div><div>ψ: ${val.toExponential(3)}</div>`;
-  }
+/* ---------------- Canvas Pan/Zoom Helpers ---------------- */
+
+function resetView(view) {
+  view.scale = 1;
+  view.ox = 0;
+  view.oy = 0;
+}
+
+function setupCanvasInteractions(canvasId, view, redraw) {
+  const canvas = $(canvasId);
+  let wheelTimer = null;
+
+  canvas.addEventListener("wheel", (e) => {
+    e.preventDefault();
+    const factor = e.deltaY < 0 ? 1.14 : 1 / 1.14;
+    const rect = canvas.getBoundingClientRect();
+    const mx = e.clientX - rect.left;
+    const my = e.clientY - rect.top;
+    view.ox = mx - (mx - view.ox) * factor;
+    view.oy = my - (my - view.oy) * factor;
+    view.scale = Math.max(0.4, Math.min(25, view.scale * factor));
+    redraw(true);
+    clearTimeout(wheelTimer);
+    wheelTimer = setTimeout(() => redraw(false), 120);
+  }, { passive: false });
+
+  canvas.addEventListener("mousedown", (e) => {
+    view.dragging = true;
+    view.lx = e.clientX;
+    view.ly = e.clientY;
+  });
+  window.addEventListener("mousemove", (e) => {
+    if (!view.dragging) return;
+    view.ox += e.clientX - view.lx;
+    view.oy += e.clientY - view.ly;
+    view.lx = e.clientX;
+    view.ly = e.clientY;
+    redraw(true);
+  });
+  window.addEventListener("mouseup", () => {
+    if (!view.dragging) return;
+    view.dragging = false;
+    redraw(false);
+  });
 }
 
 function exportCanvasPng(canvasId, filename) {
