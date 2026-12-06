@@ -1,0 +1,80 @@
+{
+  "schema_version": 1,
+  "timestamp_utc": "2026-12-06T10:08:19Z",
+  "label": "Apple M3 (macOS, Accelerate)",
+  "exe": "/Users/ville.uski/devel/hypermodes/hypermodes",
+  "environment": {
+    "os": "Darwin 25.6.0",
+    "machine": "arm64",
+    "cpu": "Apple M3",
+    "cpu_count": 8,
+    "omp_threads": 8,
+    "python": "3.15.2",
+    "git_branch": "higher-genus",
+    "git_commit": "9638478",
+    "git_dirty": true
+  },
+  "config": {
+    "warmup": 1,
+    "repeats": 3,
+    "requested_threads": null
+  },
+  "total_median_s": 3.498174,
+  "cases": {
+    "bolza_g2_legacy_scan": {
+      "description": "g=2 Bolza legacy symmetry scan (task=1, N=35, lam=3..22)",
+      "samples_s": [
+        0.546564,
+        0.541638,
+        0.542491
+      ],
+      "median_s": 0.542491,
+      "min_s": 0.541638,
+      "max_s": 0.546564
+    },
+    "bolza_g2_legacy_err": {
+      "description": "g=2 Bolza legacy error bounds (task=4, N=45, nr=25, 6 eigs)",
+      "samples_s": [
+        0.019853,
+        0.020614,
+        0.020882
+      ],
+      "median_s": 0.020614,
+      "min_s": 0.019853,
+      "max_s": 0.020882
+    },
+    "klein_g3_dense_scan": {
+      "description": "g=3 Klein quartic Option B dense SVD (task=1, N=24, lam=2..8)",
+      "samples_s": [
+        0.826649,
+        0.810978,
+        0.831675
+      ],
+      "median_s": 0.826649,
+      "min_s": 0.810978,
+      "max_s": 0.831675
+    },
+    "klein_g3_dense_err": {
+      "description": "g=3 Klein quartic Option B error bounds (task=4, N=28, nr=20)",
+      "samples_s": [
+        0.036802,
+        0.039071,
+        0.034523
+      ],
+      "median_s": 0.036802,
+      "min_s": 0.034523,
+      "max_s": 0.039071
+    },
+    "buser_g8_sparse_scan": {
+      "description": "g=8 Buser S1 Option B sparse LOBPCG (task=1, N=22, lam=0.2..1.5)",
+      "samples_s": [
+        2.084254,
+        2.071618,
+        2.020903
+      ],
+      "median_s": 2.071618,
+      "min_s": 2.020903,
+      "max_s": 2.084254
+    }
+  }
+}

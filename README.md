@@ -36,6 +36,50 @@ You can also run each layer and opt-in full-spectrum reference check independent
 
 All three extended reference targets are excluded from `make test` so routine checks stay fast.
 
+## Benchmarking
+
+To run the quick cross-platform benchmark suite (`1` warmup + `3` timed runs per case, taking ~15 s total on Apple M3):
+
+```sh
+make bench
+```
+
+On Windows (or without `make`), invoke the script directly with Python 3:
+
+```sh
+python scripts/benchmark.py
+```
+
+### Comparing Hardware / OS Builds and Feature Branches
+
+A reference baseline recorded on this Apple M3 macOS machine (`Accelerate` BLAS/LAPACK, 8 threads) is stored in [notes/benchmark_baseline.json](notes/benchmark_baseline.json). After building on Linux or Windows, compare directly against it:
+
+```sh
+python3 scripts/benchmark.py --compare notes/benchmark_baseline.json
+```
+
+To measure the performance impact of a code change or branch:
+
+```sh
+# 1. Record a baseline on the base branch
+python3 -B scripts/benchmark.py --label "before" --save /tmp/bench_base.json
+
+# 2. Rebuild after your edits and compare
+make clean && make
+python3 -B scripts/benchmark.py --label "after" --compare /tmp/bench_base.json
+```
+
+Useful flags: `--threads N` (sets `OMP_NUM_THREADS`), `--exe PATH` (override binary path, e.g. `hypermodes.exe`), `--cases NAME...` (run a subset), `--repeats N`, `--warmup N`, and `--list`.
+
+| Case | Solver path covered | Apple M3 median (8 threads) |
+| :--- | :--- | :---: |
+| `bolza_g2_legacy_scan` | Legacy $g=2$ symmetry sectors (`task=1`, $N=35$, $\lambda \in [3, 22]$) | `0.542 s` |
+| `bolza_g2_legacy_err` | Legacy $g=2$ error bounds (`task=4`, $N=45$, $n_r=25$, 6 eigs) | `0.021 s` |
+| `klein_g3_dense_scan` | Option B dense SVD (`g=3` Klein quartic, `task=1`, $N=24$, $\lambda \in [2, 8]$) | `0.827 s` |
+| `klein_g3_dense_err` | Option B dense error bounds (`g=3` Klein quartic, `task=4`, $N=28$, $n_r=20$) | `0.037 s` |
+| `buser_g8_sparse_scan` | Option B sparse LOBPCG (`g=8` Buser S1, `task=1`, $N=22$, $\lambda \in [0.2, 1.5]$) | `2.072 s` |
+| **Total (sum of medians)** | | **`3.498 s`** |
+
 ## Description
 
 `hypermodes` implements the Strohmaier–Uski boundary-matching / subspace-angle algorithm described in *"A Rigorous Algorithm for the Computation of Eigenvalues, Spectral Zeta Functions and Zeta-Determinants on Hyperbolic Surfaces"* (`arXiv:1110.2150`) by Ville Uski and Alexander Strohmaier, generalized to closed surfaces of genus $g \ge 2$ via multi-chart domain decomposition (`Option A` single-pants and `Option B` paired-pants cylinder charts).

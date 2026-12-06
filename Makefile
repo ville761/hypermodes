@@ -16,7 +16,8 @@ OBJS	=  params.o util.o basis.o surface.o main.o fermi.o $(LINALG_OBJ) tasks.o
 TEST_TARGET	= test_unit$(EXEEXT)
 TEST_OBJS	= params.o util.o basis.o surface.o fermi.o $(LINALG_OBJ) tests/test_harness.o tests/test_unit.o
 
-.PHONY: all test test-unit test-cli test-bolza test-klein test-bring clean
+.PHONY: all test test-unit test-cli test-bolza test-klein test-bring bench clean
+PYTHON ?= python3
 
 all:	$(OBJS)
 	$(FC) $(LDFLAGS) -o $(TARGET) $(OBJS) $(LIBS)
@@ -40,6 +41,9 @@ test-bring: $(TARGET)
 	python3 -B -m unittest tests/bring_reference_check.py -v
 
 test: test-unit test-cli
+
+bench: $(TARGET)
+	$(PYTHON) -B scripts/benchmark.py
 
 %.o:	%.f90
 	$(FC) -c $(OPT) $(MODS) $< -o $@
