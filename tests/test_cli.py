@@ -1148,6 +1148,65 @@ atol = 1.0e-12
         self.assertGreater(vals[9], 10.0)
         self.assertIn("increase nb1", proc.stderr)
 
+    def test_target_err_preset_and_overrides(self):
+        import re
+
+        base_cfg = f"""
+task = 1
+{BOLZA_PARAMS}
+lam0 = 3.5
+lam1 = 4.2
+dlam2 = 0.1
+nsig = 5
+sig0 = 0.1
+bisec = .true.
+tans = .true.
+"""
+        lam_ref = 3.83888725884306
+        proc_loose, out_loose = run_hypermodes(f"{base_cfg}\ntarget_err = 1.0e-6\n")
+        self.assertEqual(proc_loose.returncode, 0, proc_loose.stderr)
+        self.assertIn("preset: target_err=", proc_loose.stdout)
+        eig_loose = parse_float_tokens(data_lines(out_loose["eig.000"])[0])[0]
+        self.assertAlmostEqual(eig_loose, lam_ref, delta=1.0e-4)
+
+        with tempfile.TemporaryDirectory(prefix="hypermodes_preset_") as tmpdir:
+            tmp = Path(tmpdir)
+            (tmp / "input.dat").write_text(f"&input\n{base_cfg}\n/\n")
+            proc_tight = subprocess.run(
+                [str(HYPERMODES_BIN), "--target-err=1e-9"],
+                cwd=tmp,
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            self.assertEqual(proc_tight.returncode, 0, proc_tight.stderr)
+            self.assertIn("preset: target_err=", proc_tight.stdout)
+            eig_tight = parse_float_tokens(data_lines((tmp / "eig.000").read_text())[0])[0]
+            self.assertAlmostEqual(eig_tight, lam_ref, delta=1.0e-8)
+
+            n_loose = int(re.search(r"N=(\d+)", proc_loose.stdout).group(1))
+            n_tight = int(re.search(r"N=(\d+)", proc_tight.stdout).group(1))
+            self.assertGreater(n_tight, n_loose)
+
+            # Explicit namelist N and CLI nbi override preset values while keeping coupled defaults
+            (tmp / "input.dat").write_text(f"&input\n{base_cfg}\ntarget_err = 1.0e-8\nN = 30\n/\n")
+            proc_ovr = subprocess.run(
+                [str(HYPERMODES_BIN), "--nbi", "9"],
+                cwd=tmp,
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            self.assertEqual(proc_ovr.returncode, 0, proc_ovr.stderr)
+            self.assertIn("N=30  ", proc_ovr.stdout)
+            self.assertIn("nbi=9", proc_ovr.stdout)
+
+        for bad_val in ("0.0", "1.5"):
+            with self.subTest(bad_target_err=bad_val):
+                proc_bad, _ = run_hypermodes(f"{base_cfg}\ntarget_err = {bad_val}\n")
+                self.assertNotEqual(proc_bad.returncode, 0)
+                self.assertTrue(proc_bad.stderr.strip())
+
 
 if __name__ == "__main__":
     unittest.main()

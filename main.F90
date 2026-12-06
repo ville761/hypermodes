@@ -40,16 +40,18 @@ program emodes
   use tasks
   use util, only : acosh
   implicit none
-  real(WP), parameter :: UNSET_DLAM1 = -huge(one)
+  real(WP), parameter :: UNSET_REAL = -huge(one)
+  integer, parameter :: UNSET_INT = -huge(0)
   real(WP) :: ell1,ell2,ell3 ! length parameters
   real(WP) :: t1,t2,t3 ! twisting parameters
   real(WP) :: dl ! size of unit cell for plotting
-  integer :: N, nb1, nsig, nbi, ns, nr, task, iovar
+  integer :: N, nb1, nsig, nbi, ns, nr, task, iovar, n_preset
   integer :: ierr,my_id,nthreads,omp_threads
   integer :: genus, chart_mode, svd_mode, npants, ncuffs, nargs, arg_len, arg_stat
   real(WP) :: ell(MAX_CUFFS), twist(MAX_CUFFS)
   integer :: pants(3, MAX_PANTS)
   real(WP) :: lam0,lam1,dlam1,dlam2,rc,sig0,rtol,atol,lam02,lam12,d,ld,p(6),Lp
+  real(WP) :: target_err, p_acc, nb_fac
   logical :: thereis,bisec,tans,use_general,explicit_input
   character(len=24) :: mode_str, svd_str
   character(len=100) :: ouf,ouf2,ouf3,ouf4,ouf5,sigf,eigf
@@ -60,7 +62,7 @@ program emodes
   ! input parameters
   namelist /input/ell1,ell2,ell3,t1,t2,t3,N,lam0,lam1,dlam1,dlam2,nb1,ouf, &
     nsig,bisec,nbi,sig0,ouf2,nr,rtol,atol,dl,task,tans, &
-    ouf3,Lp, ouf4, genus, ell, twist, pants, chart_mode, svd_mode
+    ouf3,Lp, ouf4, genus, ell, twist, pants, chart_mode, svd_mode, target_err
 
 #if MPI==1
   call MPI_INIT(ierr)
@@ -97,13 +99,15 @@ program emodes
 
   
   ! accuracy parameter. The total number of basis functions = 2*(2*N+1)
-  N = 40
+  N = UNSET_INT
+  ! optional accuracy target preset (resolved if set in namelist or --target-err)
+  target_err = UNSET_REAL
   ! lower boundary of the lambda range
   lam0 = 0.0_wp
   ! upper boundary
   lam1 = 20.0_wp
   ! number of boundary points on the shortest side of the octagon
-  nb1 = 25
+  nb1 = UNSET_INT
   ! output file for the singular values, without extension of '000', '001', etc.
   ouf = 'sig'
   ! name of the output file for the eigenvalues if bisec = .true.
@@ -116,9 +120,8 @@ program emodes
   ouf4 = 'error_estimates'
   ouf5 = 'psi-data'
   rc = -0.8_wp
-  ! minimum dlam (sentinel resolved after reading genus; defaults to 1e-3 for g=2
-  ! and min(5e-3, 0.05/(g-1)) for higher genus)
-  dlam1 = UNSET_DLAM1
+  ! minimum dlam (sentinel resolved after reading genus / target_err)
+  dlam1 = UNSET_REAL
   ! maximum dlam 
   dlam2 = 0.1_wp
   ! number of singular values requested
@@ -126,17 +129,17 @@ program emodes
   ! whether to use the bisection search
   bisec = .true.
   ! number of iterations in the bisection search
-  nbi = 7
+  nbi = UNSET_INT
   ! if the singular values gets lower than sig0, search algorithm is launched
   ! this is now also used to choose those singular values which are
   ! deemed to indicate an eigenvalue
   sig0 = 0.1
   ! number of radial points used in the calculation of the normalisation
   ! Use higher numbers for the error estimate
-  nr = 50
+  nr = UNSET_INT
   ! relative and absolute tolerances used in the calculation of the basis functions
-  rtol = 1.0e-10_wp
-  atol = 1.0e-10_wp
+  rtol = UNSET_REAL
+  atol = UNSET_REAL
   ! whether to impose the tangential derivative continuity
   tans = .true.
   ! 'task' number
@@ -184,6 +187,60 @@ program emodes
     close(98)
   end if
   call walk_cli_args(input_file, explicit_input, show_help, apply=.true.)
+
+  use_general = (genus /= 2 .or. any(pants /= 0) .or. any(ell > zero) .or. chart_mode /= 0 .or. svd_mode /= 0)
+
+  if(target_err /= UNSET_REAL) then
+    if(target_err <= zero .or. target_err >= one) then
+      call fatal_error('Error in input.dat: target_err must be strictly between 0 and 1.')
+    end if
+    p_acc = min(13.0_wp, max(3.0_wp, -log10(target_err)))
+    if(N == UNSET_INT) then
+      n_preset = max(12, ceiling(3.5_wp * p_acc - 4.0_wp))
+      if((task == 1 .or. task == 6) .and. lam1 > 10.0_wp) then
+        n_preset = n_preset + nint(0.8_wp * (sqrt(lam1) - sqrt(10.0_wp)))
+      end if
+      N = n_preset
+    end if
+    if(nb1 == UNSET_INT) then
+      if(use_general .and. chart_mode == 1) then
+        nb_fac = merge(1.35_wp, 1.25_wp, task == 2 .or. task == 4 .or. task == 6)
+        nb1 = max(14, ceiling(nb_fac * real(max(1, N), wp)))
+      else
+        nb_fac = merge(0.95_wp, 0.85_wp, task == 2 .or. task == 4 .or. task == 6)
+        nb1 = max(10, ceiling(nb_fac * real(max(1, N), wp)))
+      end if
+    end if
+    if(nr == UNSET_INT) nr = max(10, min(40, ceiling(2.0_wp * p_acc)))
+    if(nbi == UNSET_INT) nbi = max(5, min(22, ceiling(1.5_wp * p_acc)))
+    if(rtol == UNSET_REAL) rtol = max(1.0e-14_wp, min(1.0e-6_wp, target_err * 1.0e-3_wp))
+    if(atol == UNSET_REAL) atol = rtol
+    if(dlam1 == UNSET_REAL) then
+      if(task == 1 .or. task == 6) then
+        if(genus > 2) then
+          if(p_acc >= 10.0_wp) then
+            dlam1 = min(3.0e-3_wp, 0.03_wp / real(genus - 1, wp))
+          else
+            dlam1 = min(5.0e-3_wp, 0.05_wp / real(genus - 1, wp))
+          end if
+        else
+          dlam1 = merge(2.0e-3_wp, 5.0e-3_wp, p_acc >= 10.0_wp)
+        end if
+      else if(task == 3) then
+        dlam1 = max(1.0e-5_wp, min(1.0e-2_wp, sqrt(target_err)))
+      else
+        dlam1 = 1.0e-3_wp
+      end if
+    end if
+  end if
+
+  if(N == UNSET_INT) N = 40
+  if(nb1 == UNSET_INT) nb1 = 25
+  if(nr == UNSET_INT) nr = 50
+  if(nbi == UNSET_INT) nbi = 7
+  if(rtol == UNSET_REAL) rtol = 1.0e-10_wp
+  if(atol == UNSET_REAL) atol = 1.0e-10_wp
+
   if(N < 0 .or. nb1 < 2 .or. nr < 2) then
     call fatal_error('Error in input.dat: Invalid N (< 0), nb1 (< 2), or nr (< 2).')
   end if
@@ -193,8 +250,6 @@ program emodes
   if(nsig < 1) then
     call fatal_error('Error in input.dat: nsig must be >= 1.')
   end if
-
-  use_general = (genus /= 2 .or. any(pants /= 0) .or. any(ell > zero) .or. chart_mode /= 0 .or. svd_mode /= 0)
 
   if(use_general) then
     if(genus < 2 .or. genus > MAX_GENUS) then
@@ -224,8 +279,8 @@ program emodes
     t3 = 1.0_wp - t3
   end if
 
-  if(dlam1 == UNSET_DLAM1) then
-    if(task == 1 .and. genus > 2) then
+  if(dlam1 == UNSET_REAL) then
+    if((task == 1 .or. task == 6) .and. genus > 2) then
       dlam1 = min(5.0e-3_wp, 0.05_wp / real(genus - 1, wp))
     else
       dlam1 = 1.0e-3_wp
@@ -260,6 +315,9 @@ program emodes
   if(task >= 1 .and. task <= 5) then
     write(*,'(A,I1,A,I0,5A,I0)') 'hypermodes: task=', task, '  genus=', genus, &
       '  mode=', trim(mode_str), '  svd=', trim(svd_str), '  threads=', omp_threads
+    if(target_err /= UNSET_REAL) then
+      write(*,'(A,G10.3)') 'preset: target_err=', target_err
+    end if
     write(*,'(A,I0,A,I0,A,I0,A,I0,A,G10.3,A,L1,A,G10.3)') &
       'discretization: N=', N, '  nb1=', nb1, '  nr=', nr, '  nsig=', nsig, &
       '  sig0=', sig0, '  tans=', tans, '  rtol=', rtol
@@ -477,6 +535,8 @@ contains
         call parse_real_opt(flag_raw, val, tmp_r); if(apply) dlam2 = tmp_r
       case('--sig0')
         call parse_real_opt(flag_raw, val, tmp_r); if(apply) sig0 = tmp_r
+      case('--target-err')
+        call parse_real_opt(flag_raw, val, tmp_r); if(apply) target_err = tmp_r
       case('--rtol')
         call parse_real_opt(flag_raw, val, tmp_r); if(apply) rtol = tmp_r
       case('--atol')
@@ -602,6 +662,7 @@ contains
     write(*, '(A)') '  --svd-mode <0|1|2>      SVD backend: 0=auto, 1=dense, 2=sparse LOBPCG'
     write(*, '(A)') '  --N <int> --nb1 <int>   Fourier cutoff N and boundary GL points nb1'
     write(*, '(A)') '  --nr <int> --nbi <int>  Collar GL points nr and Brent refinement steps nbi'
+    write(*, '(A)') '  --target-err <r>        Auto-select coupled N, nb1, nr, nbi, rtol, dlam1'
     write(*, '(A)') '  --lam0 <r> --lam1 <r>   Eigenvalue search interval [lam0, lam1]'
     write(*, '(A)') '  --dlam1 <r> --dlam2 <r> Minimum and adaptive lambda step sizes'
     write(*, '(A)') '  --nsig <int> --sig0 <r> Tracked singular values and detection threshold'

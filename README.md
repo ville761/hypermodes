@@ -117,6 +117,8 @@ t2 = ...          ! Twist on cuff 2 (applied with Buser 1-t convention internall
 t3 = ...          ! Twist on cuff 3
 
 ! --- Discretization & search parameters ---
+target_err = 1e-8 ! Optional accuracy target (0 < target_err < 1) auto-selecting
+                  ! coupled N, nb1, nr, nbi, rtol/atol, and genus-scaled dlam1
 N = 35            ! Maximum Fourier mode index per chart (nsmax = 64 tracked singular values)
 nb1 = 20          ! Boundary GL points on shortest segment: keep nb1 > N/2 for legacy or pure Option B,
                   ! and nb1 > N for Option A (unpaired charts); increase to >= 2*N for task = 4
@@ -137,6 +139,10 @@ rtol = 1.0e-12    ! Relative tolerance for radial ODE Taylor solver
 atol = 1.0e-12    ! Absolute tolerance for radial ODE Taylor solver
 /
 ```
+
+### Accuracy Preset (`target_err`)
+
+Setting `target_err` (either in `&input` or via `--target-err 1e-8`) automatically chooses coupled values for any omitted discretization parameters (`N`, `nb1`, `nr`, `nbi`, `rtol`, `atol`, and genus-scaled `dlam1`), accounting for `lam1` and whether `chart_mode = 1` (unpaired) or `2` (paired) is active. Explicitly setting any parameter in `input.dat` or via CLI flags overrides the preset value while still deriving coupled dependent defaults (for example, `nb1` scales from an explicit `N` if `nb1` is omitted).
 
 ### Specifying the Pants Decomposition (`pants`)
 
