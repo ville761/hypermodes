@@ -11,6 +11,7 @@ import mimetypes
 import os
 import queue
 import re
+import signal
 import subprocess
 import sys
 import threading
@@ -53,6 +54,35 @@ SPECTRAL_DET_SCRIPT = SCRIPTS_DIR / "spectral_determinant.py"
 RUNS_DIR = REPO_ROOT / ".gui_runs"
 
 JOB_MANAGER = JobManager(RUNS_DIR)
+
+# When True (--cloud or HYPERMODES_CLOUD_MODE=1), restrict directory browsing/loading
+# to RUNS_DIR and EXAMPLES_DIR and clamp OMP_NUM_THREADS to local CPU count.
+CLOUD_MODE: bool = os.environ.get("HYPERMODES_CLOUD_MODE", "").strip().lower() in ("1", "true", "yes")
+
+
+def _allowed_cloud_roots() -> tuple[Path, ...]:
+    return (RUNS_DIR.resolve(), EXAMPLES_DIR.resolve())
+
+
+def is_path_allowed(target: Path) -> bool:
+    """Return True if target is permitted under the current mode (always True locally)."""
+    if not CLOUD_MODE:
+        return True
+    resolved = target.expanduser().resolve()
+    return any(resolved.is_relative_to(root) for root in _allowed_cloud_roots())
+
+
+def _cli_overrides_from_config(cfg: dict[str, Any]) -> tuple[dict[str, Any], int | None]:
+    """Extract CLI-only overrides (like --rc) and OMP_NUM_THREADS from config."""
+    overrides: dict[str, Any] = {}
+    rc = cfg.get("rc")
+    if rc is not None and str(rc).strip() != "":
+        overrides["rc"] = float(rc)
+    omp = cfg.get("omp_threads")
+    omp_threads = int(omp) if omp is not None and str(omp).strip() != "" else None
+    if CLOUD_MODE and omp_threads is not None:
+        omp_threads = max(1, min(omp_threads, os.cpu_count() or 1))
+    return overrides, omp_threads
 
 _SPECTRAL_DET_MOD: Any = None
 
@@ -144,17 +174,6 @@ def find_hypermodes_binary() -> Path | None:
     return None
 
 
-def _cli_overrides_from_config(cfg: dict[str, Any]) -> tuple[dict[str, Any], int | None]:
-    """Extract CLI-only overrides (like --rc) and OMP_NUM_THREADS from config."""
-    overrides: dict[str, Any] = {}
-    rc = cfg.get("rc")
-    if rc is not None and str(rc).strip() != "":
-        overrides["rc"] = float(rc)
-    omp = cfg.get("omp_threads")
-    omp_threads = int(omp) if omp is not None and str(omp).strip() != "" else None
-    return overrides, omp_threads
-
-
 def compute_cli_preview(cfg: dict[str, Any], input_filename: str = "input.dat") -> str:
     """Return a formatted shell-safe preview string for the current configuration."""
     overrides, omp_threads = _cli_overrides_from_config(cfg)
@@ -238,10 +257,39 @@ def list_examples() -> list[dict[str, Any]]:
 
 def browse_directories(raw_path: str) -> dict[str, Any]:
     """Safely list subdirectories and hypermodes output indicators for the directory picker."""
-    target = Path(raw_path).expanduser().resolve() if raw_path.strip() else REPO_ROOT
-    if not target.is_dir():
-        target = REPO_ROOT
-    parent = target.parent if target.parent != target else None
+    if CLOUD_MODE:
+        RUNS_DIR.mkdir(parents=True, exist_ok=True)
+        roots = _allowed_cloud_roots()
+        if not raw_path.strip():
+            # Virtual root listing only allowed cloud folders
+            return {
+                "current": str(RUNS_DIR.resolve()),
+                "parent": None,
+                "has_outputs": False,
+                "subdirs": [
+                    {
+                        "name": r.name,
+                        "path": str(r),
+                        "has_outputs": any(
+                            (r / f).is_file()
+                            for f in ("sig.000", "eig.000", "eig2.000", "error_estimates", "domain.dat", "input.dat")
+                        ),
+                    }
+                    for r in roots
+                    if r.is_dir()
+                ],
+            }
+        cand = Path(raw_path).expanduser().resolve()
+        if not is_path_allowed(cand) or not cand.is_dir():
+            cand = RUNS_DIR.resolve()
+        target = cand
+        parent_cand = target.parent if target.parent != target else None
+        parent = parent_cand if (parent_cand is not None and is_path_allowed(parent_cand)) else None
+    else:
+        target = Path(raw_path).expanduser().resolve() if raw_path.strip() else REPO_ROOT
+        if not target.is_dir():
+            target = REPO_ROOT
+        parent = target.parent if target.parent != target else None
     subdirs: list[dict[str, Any]] = []
     try:
         for child in sorted(target.iterdir(), key=lambda p: p.name.lower()):
@@ -366,12 +414,22 @@ class HypermodesHandler(BaseHTTPRequestHandler):
         path = parsed.path
         qs = urllib.parse.parse_qs(parsed.query)
 
+        if path == "/healthz":
+            binary = find_hypermodes_binary()
+            self._send_json({
+                "ok": binary is not None,
+                "binary_found": binary is not None,
+                "cloud_mode": CLOUD_MODE,
+            })
+            return
+
         if path == "/api/status":
             binary = find_hypermodes_binary()
             self._send_json({
                 "binary_found": binary is not None,
                 "binary_path": str(binary) if binary else None,
-                "repo_root": str(REPO_ROOT),
+                "repo_root": str(RUNS_DIR.resolve() if CLOUD_MODE else REPO_ROOT),
+                "cloud_mode": CLOUD_MODE,
                 "cpu_count": os.cpu_count() or 1,
                 "examples": list_examples(),
                 "reference_spectra": list_reference_spectra(),
@@ -461,6 +519,9 @@ class HypermodesHandler(BaseHTTPRequestHandler):
                 cfg_for_model = job.config
             elif dir_param:
                 base_dir = Path(dir_param).expanduser().resolve()
+                if not is_path_allowed(base_dir):
+                    self._send_json({"error": "Directory access denied in cloud mode."}, status=HTTPStatus.FORBIDDEN)
+                    return
                 inp = base_dir / "input.dat"
                 if inp.is_file():
                     cfg_for_model = parse_namelist(inp.read_text(encoding="utf-8", errors="replace"))
@@ -635,7 +696,7 @@ class HypermodesHandler(BaseHTTPRequestHandler):
                         work_dir = prev_job.work_dir
                 if work_dir is None and base_work_dir:
                     cand = Path(str(base_work_dir)).expanduser().resolve()
-                    if cand.is_dir():
+                    if cand.is_dir() and is_path_allowed(cand):
                         work_dir = cand
 
             run_id = uuid.uuid4().hex[:10]
@@ -834,6 +895,9 @@ class HypermodesHandler(BaseHTTPRequestHandler):
                         cfg_run = job.config
                 if base_dir is None and work_dir_str:
                     cand_dir = Path(str(work_dir_str)).expanduser().resolve()
+                    if not is_path_allowed(cand_dir):
+                        self._send_json({"error": "Directory access denied in cloud mode."}, status=HTTPStatus.FORBIDDEN)
+                        return
                     if cand_dir.is_dir():
                         base_dir = cand_dir
                 if base_dir is None:
@@ -977,6 +1041,12 @@ class HypermodesHandler(BaseHTTPRequestHandler):
                 self._send_json({"error": "Directory path is required."}, status=HTTPStatus.BAD_REQUEST)
                 return
             target_dir = Path(dir_str).expanduser().resolve()
+            if not is_path_allowed(target_dir):
+                self._send_json(
+                    {"error": "Directory access is restricted to .gui_runs/ and examples/ in cloud mode."},
+                    status=HTTPStatus.FORBIDDEN,
+                )
+                return
             if not target_dir.is_dir():
                 self._send_json({"error": f"Directory not found: {target_dir}"}, status=HTTPStatus.NOT_FOUND)
                 return
@@ -1001,25 +1071,42 @@ class HypermodesHandler(BaseHTTPRequestHandler):
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Run the Hypermodes local web GUI.")
+    global CLOUD_MODE
+    default_port = int(os.environ.get("PORT", "8765"))
+    parser = argparse.ArgumentParser(description="Run the Hypermodes local/cloud web GUI.")
     parser.add_argument("--host", default="127.0.0.1", help="Bind host (default: 127.0.0.1)")
-    parser.add_argument("--port", type=int, default=8765, help="Bind port (default: 8765)")
+    parser.add_argument("--port", type=int, default=default_port, help="Bind port (default: $PORT or 8765)")
     parser.add_argument("--no-browser", action="store_true", help="Do not automatically open a browser tab")
+    parser.add_argument(
+        "--cloud",
+        action="store_true",
+        help="Enable cloud-mode hardening (restricts directory browsing to .gui_runs/ and examples/ and caps threads)",
+    )
     args = parser.parse_args()
+
+    if args.cloud:
+        CLOUD_MODE = True
 
     RUNS_DIR.mkdir(parents=True, exist_ok=True)
     server = ThreadingHTTPServer((args.host, args.port), HypermodesHandler)
     url = f"http://{args.host}:{args.port}"
-    print(f"Hypermodes GUI running at {url}")
-    print("Press Ctrl+C to stop.")
+    mode_tag = " [cloud mode]" if CLOUD_MODE else ""
+    print(f"Hypermodes GUI{mode_tag} running at {url}", flush=True)
+    print("Press Ctrl+C to stop.", flush=True)
 
-    if not args.no_browser:
+    def _handle_sigterm(_signum: int, _frame: Any) -> None:
+        threading.Thread(target=server.shutdown, daemon=True).start()
+
+    if hasattr(signal, "SIGTERM"):
+        signal.signal(signal.SIGTERM, _handle_sigterm)
+
+    if not args.no_browser and not CLOUD_MODE:
         threading.Timer(0.4, lambda: webbrowser.open(url)).start()
 
     try:
         server.serve_forever()
     except KeyboardInterrupt:
-        print("\nShutting down Hypermodes GUI...")
+        print("\nShutting down Hypermodes GUI...", flush=True)
     finally:
         JOB_MANAGER.shutdown()
         server.server_close()

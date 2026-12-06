@@ -1,0 +1,40 @@
+# Version control & local run artifacts
+.git
+.gitignore
+.gui_runs/
+
+# Local build outputs (must compile natively for Linux inside Docker)
+hypermodes
+hypermodes.exe
+emodes
+test_unit
+test_unit.exe
+*.o
+*.mod
+*.a
+make.inc
+make.inc_*
+
+# Python caches
+__pycache__/
+*.pyc
+*.pyo
+
+# Stray local solver outputs in repo root
+sig.*
+eig
+eig.*
+eig2.*
+error_estimates
+domain.dat
+hexagon.out
+psi-data
+psi.*
+v.*
+
+# Docs & tests not needed in runtime image
+notes/
+tests/
+README.md
+AGENTS.md
+COPYING

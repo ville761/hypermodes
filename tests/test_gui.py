@@ -5,6 +5,7 @@ import base64
 import io
 import json
 import math
+import os
 import subprocess
 import sys
 import tempfile
@@ -32,6 +33,7 @@ from runner import (  # noqa: E402
     format_cli_preview,
 )
 from server import HypermodesHandler, collect_results, find_hypermodes_binary, list_examples  # noqa: E402
+import server as gui_server  # noqa: E402
 
 
 class TestNamelist(unittest.TestCase):
@@ -408,6 +410,35 @@ class TestGuiBackendAndHttp(unittest.TestCase):
         self.assertAlmostEqual(sd["summary"]["det"], 4.72273, delta=2e-2)
         self.assertEqual(len(sd["curve"]), 61)
         self.assertIn("spectral_determinant.py", sd["cli_preview"])
+
+        # Health check endpoint
+        code, _, raw = dispatch("GET", "/healthz")
+        self.assertEqual(code, 200)
+        hz = json.loads(raw.decode("utf-8"))
+        self.assertIn("binary_found", hz)
+        self.assertIn("cloud_mode", hz)
+
+        # Cloud-mode path sandboxing blocks arbitrary host paths while allowing examples/
+        orig_cloud = gui_server.CLOUD_MODE
+        try:
+            gui_server.CLOUD_MODE = True
+            code, _, _ = dispatch("POST", "/api/load-directory", {"dir": "/etc"})
+            self.assertEqual(code, 403)
+            code, _, _ = dispatch("POST", "/api/load-directory", {"dir": str(REPO_ROOT / "src")})
+            self.assertEqual(code, 403)
+            code, _, _ = dispatch("POST", "/api/load-directory", {"dir": str(REPO_ROOT / "examples")})
+            self.assertEqual(code, 200)
+
+            code, _, raw = dispatch("GET", "/api/browse-dirs?path=/etc")
+            self.assertEqual(code, 200)
+            browsed = json.loads(raw.decode("utf-8"))
+            self.assertEqual(browsed["current"], str(gui_server.RUNS_DIR.resolve()))
+            self.assertIsNone(browsed["parent"])
+
+            _, omp_clamped = gui_server._cli_overrides_from_config({"omp_threads": 9999})
+            self.assertLessEqual(omp_clamped, os.cpu_count() or 1)
+        finally:
+            gui_server.CLOUD_MODE = orig_cloud
 
         # Spectral determinant endpoint on inline table pairs
         code, _, raw = dispatch(
