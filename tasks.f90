@@ -22,7 +22,8 @@ use params
 implicit none
 public
 private :: refine_minimum, grow_scan_chunk, scan_chunk_t, &
-           resolve_eig_input, read_eigenvalues_file, write_col_header
+           resolve_eig_input, read_eigenvalues_file, write_col_header, &
+           write_error_estimates_file
 
 type :: scan_chunk_t
   integer :: n = 0
@@ -273,7 +274,7 @@ subroutine task2(infile,ell1,ell2,ell3,t1,t2,t3,N,nb1,rc,nr, &
   !-----------------------------------------------------------------------------!
 
   use params
-  use surface, only : init, init_general, writeevec
+  use surface, only : init, init_general, writeevec, init_error_test_grid, err_cert_t
   implicit none
 
   character(len=*) :: infile
@@ -290,10 +291,10 @@ subroutine task2(infile,ell1,ell2,ell3,t1,t2,t3,N,nb1,rc,nr, &
 
   real(WP), dimension(:), allocatable :: lams
   real(WP), dimension(:,:), allocatable :: err_all
+  type(err_cert_t), dimension(:), allocatable :: cert_all
   real(WP) :: lam
   integer :: ilam,i0,nlam,iovar,iu_out
   character(len=8) :: ouf
-  character(len=100) :: fm2
   character(len=200) :: iomsg_buf, resolved_in, primary_in
   logical :: found
 
@@ -317,7 +318,8 @@ subroutine task2(infile,ell1,ell2,ell3,t1,t2,t3,N,nb1,rc,nr, &
   end do
 
   if(present(ouf4)) then
-    allocate(err_all(nsig, nlam))
+    call init_error_test_grid()
+    allocate(err_all(nsig, nlam), cert_all(nlam))
   end if
 
 !$omp parallel do default(shared) private(ilam, lam, ouf, iu_out, iovar, iomsg_buf) schedule(dynamic, 1)
@@ -329,7 +331,7 @@ subroutine task2(infile,ell1,ell2,ell3,t1,t2,t3,N,nb1,rc,nr, &
       call fatal_error('Error in task2: Cannot open ' // trim(ouf) // ': ' // trim(iomsg_buf))
     end if
     if(present(ouf4)) then
-      call writeevec(lam,sig0,nsig,iu_out,err_out=err_all(:, ilam))
+      call writeevec(lam,sig0,nsig,iu_out,err_out=err_all(:, ilam),cert_out=cert_all(ilam))
     else
       call writeevec(lam,sig0,nsig,iu_out)
     end if
@@ -338,34 +340,8 @@ subroutine task2(infile,ell1,ell2,ell3,t1,t2,t3,N,nb1,rc,nr, &
 !$omp end parallel do
 
   if(present(ouf4)) then
-    if(prec < 10) then
-      if(nsig < 9) then
-        write(fm2,11) nsig+1,prec+10,prec
-      else
-        write(fm2,12) nsig+1,prec+10,prec
-      end if
-    else
-      if(nsig < 9) then
-        write(fm2,14) nsig+1,prec+10,prec
-      else
-        write(fm2,15) nsig+1,prec+10,prec
-      end if
-    end if
-11  format('(',I1,'G',I2,'.',I1,')')
-12  format('(',I2,'G',I2,'.',I1,')')
-14  format('(',I1,'G',I2,'.',I2,')')
-15  format('(',I2,'G',I2,'.',I2,')')
-
-    open(99,file=ouf4,status='unknown',iostat=iovar,iomsg=iomsg_buf)
-    if(iovar /= 0) then
-      call fatal_error('Error in task2: Cannot open ' // trim(ouf4) // ': ' // trim(iomsg_buf))
-    end if
-    call write_col_header(99, 'err_', nsig)
-    do ilam = 1, nlam
-      write(99,fm2) lams(ilam), err_all(:, ilam)
-    end do
-    close(99)
-    deallocate(err_all)
+    call write_error_estimates_file(ouf4, lams, err_all, cert_all, nsig, 'task2')
+    deallocate(err_all, cert_all)
   end if
   deallocate(lams)
 
@@ -563,7 +539,7 @@ subroutine task4(infile,ouf4,ell1,ell2,ell3,t1,t2,t3,N,nb1,rc,nr, &
   !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
 
   use params
-  use surface, only : init, init_general, compute_error
+  use surface, only : init, init_general, compute_error, init_error_test_grid, err_cert_t
   implicit none
 
   character(len=*) :: infile
@@ -579,41 +555,12 @@ subroutine task4(infile,ouf4,ell1,ell2,ell3,t1,t2,t3,N,nb1,rc,nr, &
   integer, dimension(:,:), intent(in), optional :: pants_arr
   character(len=*), intent(in), optional :: alt_infile
   
-  integer :: ierr,my_id,nthreads
-  character(len=100) :: fm1,fm2
-
   real(WP), dimension(:), allocatable :: lams
   real(WP), dimension(:,:), allocatable :: err_all
-  real(WP) :: lam
-  integer :: ilam,i0,nlam,iovar,iu_out
-  character(len=8) :: ouf
-  character(len=200) :: iomsg_buf, resolved_in, primary_in
+  type(err_cert_t), dimension(:), allocatable :: cert_all
+  integer :: ilam,i0,nlam
+  character(len=200) :: resolved_in, primary_in
   logical :: found
-  
-   my_id=0
-  nthreads=1
-  ! output formats
-  if(prec < 10) then
-    write(fm1,10) prec+10,prec
-    if(nsig < 9) then
-      write(fm2,11) nsig+1,prec+10,prec
-    else
-      write(fm2,12) nsig+1,prec+10,prec
-    end if
-   else
-    write(fm1,13) prec+10,prec
-    if(nsig < 9) then
-      write(fm2,14) nsig+1,prec+10,prec
-    else
-      write(fm2,15) nsig+1,prec+10,prec
-    end if
-   end if
-10 format('(2G',I2,'.',I1,')')
-11 format('(',I1,'G',I2,'.',I1,')')
-12 format('(',I2,'G',I2,'.',I1,')')
-13 format('(2G',I2,'.',I2,')')
-14 format('(',I1,'G',I2,'.',I2,')')
-15 format('(',I2,'G',I2,'.',I2,')')
  
   ! read the eigenvalues from the given file (or fallback eig2.000 / eig.000)
   call resolve_eig_input(infile, resolved_in, .false., found, primary_in, alt_infile)
@@ -634,24 +581,17 @@ subroutine task4(infile,ouf4,ell1,ell2,ell3,t1,t2,t3,N,nb1,rc,nr, &
   if(present(ilam0)) then
     i0 = ilam0-1
   end if
-  allocate(err_all(nsig, nlam))
+  call init_error_test_grid()
+  allocate(err_all(nsig, nlam), cert_all(nlam))
 
 !$omp parallel do default(shared) private(ilam) schedule(dynamic, 1)
   do ilam = 1, nlam
-    call compute_error(lams(ilam), nsig, err_all(:, ilam))
+    call compute_error(lams(ilam), nsig, err_all(:, ilam), sig0_in=sig0, cert_out=cert_all(ilam))
   end do
 !$omp end parallel do
 
-  open(99,file=ouf4,status='unknown',iostat=iovar,iomsg=iomsg_buf)
-  if(iovar /= 0) then
-    call fatal_error('Error in task4: Cannot open ' // trim(ouf4) // ': ' // trim(iomsg_buf))
-  end if
-  call write_col_header(99, 'err_', nsig)
-  do ilam = 1,nlam
-    write(99,fm2) lams(ilam), err_all(:, ilam)
-  end do
-  close(99)
-  deallocate(lams, err_all)
+  call write_error_estimates_file(ouf4, lams, err_all, cert_all, nsig, 'task4')
+  deallocate(lams, err_all, cert_all)
   return
 end subroutine task4
 
@@ -846,6 +786,63 @@ subroutine write_col_header(unit_no, col_prefix, ncols)
   end do
   write(unit_no, *)
 end subroutine write_col_header
+
+subroutine write_error_estimates_file(ouf4, lams, err_all, cert_all, nsig, caller)
+  ! Write error_estimates with certification diagnostics, print summary, and emit quality warnings.
+  use surface, only : err_cert_t
+  character(len=*), intent(in) :: ouf4, caller
+  real(WP), dimension(:), intent(in) :: lams
+  real(WP), dimension(:,:), intent(in) :: err_all
+  type(err_cert_t), dimension(:), intent(in) :: cert_all
+  integer, intent(in) :: nsig
+
+  character(len=100) :: fm_row
+  character(len=200) :: iomsg_buf
+  integer :: nlam, ilam, iovar, iu, k
+  real(WP) :: err_disp
+
+  nlam = size(lams)
+  write(fm_row, '(A,I0,A,I0,A,I0,A)') '(', nsig + 1, 'G', prec + 10, '.', prec, ',I6,3G14.6)'
+
+  open(newunit=iu, file=ouf4, status='unknown', iostat=iovar, iomsg=iomsg_buf)
+  if(iovar /= 0) then
+    call fatal_error('Error in ' // trim(caller) // ': Cannot open ' // trim(ouf4) // ': ' // trim(iomsg_buf))
+  end if
+
+  write(iu, '(A)', advance='no') '# lambda'
+  do k = 1, nsig
+    write(iu, '(A,I0)', advance='no') '  err_', k
+  end do
+  write(iu, '(A)') '  mult  gap_ratio  gram_min  fine_ratio'
+
+  do ilam = 1, nlam
+    write(iu, fm_row) lams(ilam), err_all(1:nsig, ilam), cert_all(ilam)%mult, &
+      cert_all(ilam)%gap_ratio, cert_all(ilam)%gram_min, cert_all(ilam)%fine_ratio
+
+    err_disp = merge(maxval(err_all(1:max(1, cert_all(ilam)%mult), ilam)), err_all(1, ilam), cert_all(ilam)%mult >= 1)
+    write(*, '(A,G18.10,A,I0,A,G11.3,A,G11.3,A,G10.3,A,G10.3)') &
+      'Certification: lam=', lams(ilam), '  mult=', cert_all(ilam)%mult, &
+      '  err<=', err_disp, '  gap=', cert_all(ilam)%gap_ratio, &
+      '  gram_min=', cert_all(ilam)%gram_min, '  fine/colloc=', cert_all(ilam)%fine_ratio
+
+    if(cert_all(ilam)%nsig_saturated) then
+      write(error_unit, '(A,A,A,I0,A,G14.6,A)') &
+        'Warning in ', trim(caller), ': All ', nsig, ' singular values < sig0 at lam = ', &
+        lams(ilam), ' (multiplicity may exceed nsig).'
+    end if
+    if(cert_all(ilam)%under_resolved_nb1) then
+      write(error_unit, '(A,A,A,G10.3,A,G14.6,A)') &
+        'Warning in ', trim(caller), ': Interleaved fine-grid residual exceeds collocation residual by ', &
+        cert_all(ilam)%fine_ratio, 'x at lam = ', lams(ilam), '; increase nb1.'
+    end if
+    if(cert_all(ilam)%ill_conditioned_gram) then
+      write(error_unit, '(A,A,A,G10.3,A,G14.6,A)') &
+        'Warning in ', trim(caller), ': Degenerate L^2 Gram matrix ill-conditioned (gram_min = ', &
+        cert_all(ilam)%gram_min, ') at lam = ', lams(ilam), '.'
+    end if
+  end do
+  close(iu)
+end subroutine write_error_estimates_file
 
 subroutine resolve_eig_input(base_name, resolved_path, prefer_dot000, found, primary_path, alt_refined)
   ! Resolve eigenvalue input filename with fallback between eig, eig2.000, and eig.000.

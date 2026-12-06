@@ -120,11 +120,17 @@ atol = 1.0e-12
             self.assertTrue(all(math.isfinite(x) for x in floats))
         self.assertIn("error_estimates", outputs)
         err_vals = parse_float_tokens(data_lines(outputs["error_estimates"])[0])
-        self.assertEqual(len(err_vals[1:]), 5)
-        for e in err_vals[1:4]:
+        self.assertEqual(len(err_vals), 10)
+        errs = err_vals[1:6]
+        for e in errs[:3]:
             self.assertLess(e, 1.0e-4)
-        for e in err_vals[4:]:
+        for e in errs[3:]:
             self.assertGreater(e, 1.0)
+        self.assertEqual(int(round(err_vals[6])), 3)
+        self.assertGreater(err_vals[7], 1.0e5)
+        self.assertGreater(err_vals[8], 0.99)
+        self.assertGreater(err_vals[9], 0.0)
+        self.assertLess(err_vals[9], 5.0)
 
     def test_task3_refinement(self):
         proc, outputs = run_hypermodes(
@@ -168,12 +174,17 @@ atol = 1.0e-12
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn("error_estimates", outputs)
         vals = parse_float_tokens(data_lines(outputs["error_estimates"])[0])
-        errs = vals[1:]
-        self.assertEqual(len(errs), 5)
+        self.assertEqual(len(vals), 10)
+        errs = vals[1:6]
         for e in errs[:3]:
             self.assertLess(e, 1.0e-5)
         for e in errs[3:]:
             self.assertGreater(e, 1.0)
+        self.assertEqual(int(round(vals[6])), 3)
+        self.assertGreater(vals[7], 1.0e5)
+        self.assertGreater(vals[8], 0.99)
+        self.assertGreater(vals[9], 0.0)
+        self.assertLess(vals[9], 5.0)
 
     def test_task5_plot(self):
         proc, outputs = run_hypermodes(
@@ -379,12 +390,19 @@ bisec = .true.
         self.assertEqual(len(v_lines), 2 * 2 * (2 * 28 + 1))
         self.assertIn("error_estimates", out2)
         err_vals2 = parse_float_tokens(data_lines(out2["error_estimates"])[0])
+        self.assertEqual(len(err_vals2), 10)
 
         proc4, out4 = run_hypermodes(f"task = 4\n{common}", extra_files={"eig": eig_str})
         self.assertEqual(proc4.returncode, 0, proc4.stderr)
         err_vals = parse_float_tokens(data_lines(out4["error_estimates"])[0])
+        self.assertEqual(len(err_vals), 10)
         self.assertTrue(all(e < 1.0e-4 for e in err_vals[1:4]))
         self.assertGreater(err_vals[4], 1.0)
+        self.assertEqual(int(round(err_vals[6])), 3)
+        self.assertGreater(err_vals[7], 1.0e5)
+        self.assertGreater(err_vals[8], 0.99)
+        self.assertGreater(err_vals[9], 0.0)
+        self.assertLess(err_vals[9], 5.0)
         for e2, e4 in zip(err_vals2, err_vals):
             self.assertAlmostEqual(e2, e4, delta=1.0e-12)
 
@@ -489,8 +507,12 @@ atol = 1.0e-12
         )
         self.assertEqual(proc_b4.returncode, 0, proc_b4.stderr)
         err_vals = parse_float_tokens(data_lines(out_b4["error_estimates"])[0])
-        self.assertTrue(all(e < 1.0e-2 for e in err_vals[1:9]))
-        self.assertGreater(err_vals[9], 1.0)
+        self.assertEqual(len(err_vals), 15)
+        errs = err_vals[1:11]
+        self.assertTrue(all(e < 1.0e-2 for e in errs[:8]))
+        self.assertGreater(errs[8], 1.0)
+        self.assertEqual(int(round(err_vals[11])), 8)
+        self.assertGreater(err_vals[13], 0.5)
 
         proc_b5, out_b5 = run_hypermodes(
             base_cfg.format(mode=2) + "task = 5\ndl = 0.5\n",
@@ -944,6 +966,97 @@ atol = 1.0e-12
         sig_rows = [parse_float_tokens(ln)[0] for ln in data_lines(out4["sig.000"])]
         self.assertGreater(len(sig_rows), 2)
         self.assertLessEqual(sig_rows[1] - sig_rows[0], 0.05 / 3.0 + 1.0e-6)
+
+    def test_error_certification_parity_and_diagnostics(self):
+        cfg = "\n".join([
+            "N = 35",
+            "nb1 = 20",
+            "nr = 10",
+            "nsig = 5",
+            "sig0 = 0.1",
+            "rtol = 1.0e-12",
+            "atol = 1.0e-12",
+        ])
+        eig_str = "3.83888725884306\n"
+        proc2, out2 = run_hypermodes(f"task = 2\n{cfg}", extra_files={"eig": eig_str})
+        self.assertEqual(proc2.returncode, 0, proc2.stderr)
+        proc4, out4 = run_hypermodes(f"task = 4\n{cfg}", extra_files={"eig": eig_str})
+        self.assertEqual(proc4.returncode, 0, proc4.stderr)
+
+        for label, proc, out in [("task2", proc2, out2), ("task4", proc4, out4)]:
+            self.assertIn("Certification:", proc.stdout, label)
+            self.assertIn("mult=3", proc.stdout, label)
+            self.assertIn("gram_min=", proc.stdout, label)
+            self.assertIn("fine/colloc=", proc.stdout, label)
+            header = out["error_estimates"].splitlines()[0]
+            for col in ("mult", "gap_ratio", "gram_min", "fine_ratio"):
+                self.assertIn(col, header)
+
+        vals2 = parse_float_tokens(data_lines(out2["error_estimates"])[0])
+        vals4 = parse_float_tokens(data_lines(out4["error_estimates"])[0])
+        self.assertEqual(len(vals2), 10)
+        for v2, v4 in zip(vals2, vals4):
+            self.assertAlmostEqual(v2, v4, delta=1.0e-12)
+
+        # tans=.false. omits tangential equations on collocation (non-eigenvalue
+        # singular values sit near ~0.026, so sig0=0.01 isolates the 3 modes);
+        # Green's bound and fine-grid check remain accurate.
+        cfg_notan = "\n".join([
+            "task = 4",
+            "tans = .false.",
+            "N = 35",
+            "nb1 = 20",
+            "nr = 10",
+            "nsig = 5",
+            "sig0 = 0.01",
+            "rtol = 1.0e-12",
+            "atol = 1.0e-12",
+        ])
+        proc_notan, out_notan = run_hypermodes(cfg_notan, extra_files={"eig": eig_str})
+        self.assertEqual(proc_notan.returncode, 0, proc_notan.stderr)
+        vals_nt = parse_float_tokens(data_lines(out_notan["error_estimates"])[0])
+        self.assertEqual(int(round(vals_nt[6])), 3)
+        self.assertGreater(vals_nt[8], 0.99)
+        self.assertLess(vals_nt[9], 5.0)
+        self.assertTrue(all(e < 1.0e-5 for e in vals_nt[1:4]))
+
+    def test_error_certification_nsig_saturation_warning(self):
+        cfg = "\n".join([
+            "task = 4",
+            "N = 35",
+            "nb1 = 20",
+            "nr = 10",
+            "nsig = 2",
+            "sig0 = 0.1",
+            "rtol = 1.0e-12",
+            "atol = 1.0e-12",
+        ])
+        proc, out = run_hypermodes(cfg, extra_files={"eig": "3.83888725884306\n"})
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        vals = parse_float_tokens(data_lines(out["error_estimates"])[0])
+        self.assertEqual(len(vals), 7)
+        self.assertEqual(int(round(vals[3])), 2)
+        self.assertIn("multiplicity may exceed nsig", proc.stderr)
+
+    def test_error_certification_underresolved_nb1(self):
+        # Under-resolved boundary quadrature (nb1=12 for N=35, still n1 >= n2)
+        # leaves ripples between collocation nodes that the fine-grid check catches.
+        cfg = "\n".join([
+            "task = 4",
+            "N = 35",
+            "nb1 = 12",
+            "nr = 10",
+            "nsig = 5",
+            "sig0 = 0.1",
+            "rtol = 1.0e-12",
+            "atol = 1.0e-12",
+        ])
+        proc, out = run_hypermodes(cfg, extra_files={"eig": "3.83888725884306\n"})
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        vals = parse_float_tokens(data_lines(out["error_estimates"])[0])
+        self.assertEqual(len(vals), 10)
+        self.assertGreater(vals[9], 10.0)
+        self.assertIn("increase nb1", proc.stderr)
 
 
 if __name__ == "__main__":

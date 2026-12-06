@@ -17,6 +17,7 @@ program test_unit
   call test_surface_bolza_ground_state()
   call test_surface_multichart_bolza_and_dumbbell()
   call test_surface_sparse_vs_dense_svd()
+  call test_surface_error_certification()
 
   call test_summary()
 
@@ -782,5 +783,57 @@ contains
 
     call end_test()
   end subroutine test_surface_sparse_vs_dense_svd
+
+  subroutine test_surface_error_certification()
+    use surface, only : init, init_general, init_error_test_grid, compute_error, err_cert_t
+    real(WP), parameter :: ell1 = 4.8969048953561515800106198272717_wp
+    real(WP), parameter :: ell2 = 3.0571418389619963225449123695873_wp
+    real(WP), parameter :: ell_bolza(3) = [ell1, ell2, ell2]
+    real(WP), parameter :: tw_bolza(3) = [0.5_wp, zero, zero]
+    integer, parameter :: p_theta(3, 2) = reshape([1, 3, 2, 1, 2, 3], [3, 2])
+    real(WP), parameter :: lam_b1 = 3.83888725884306_wp
+    real(WP) :: err_leg(5), err_mul(5)
+    type(err_cert_t) :: cert_leg, cert_mul
+
+    call begin_test('surface: error certification (fine grid, Green norm, multiplicity, gap, Gram)')
+
+    ! Legacy Bolza at lam_1 (multiplicity 3)
+    call init(ell1, ell2, ell2, 0.5_wp, one, one, 35, 20, 10, -0.8_wp, 1.0e-12_wp, 1.0e-12_wp, .true.)
+    call init_error_test_grid()
+    call compute_error(lam_b1, 5, err_leg, sig0_in=0.1_wp, cert_out=cert_leg)
+
+    call assert_eq_int(cert_leg%mult, 3, 'legacy Bolza cert mult /= 3')
+    call assert_true(cert_leg%gap_ratio > 1.0e5_wp, 'legacy Bolza gap_ratio too small')
+    call assert_true(cert_leg%gram_min > 0.99_wp, 'legacy Bolza gram_min too small')
+    call assert_true(cert_leg%fine_ratio > zero .and. cert_leg%fine_ratio < 5.0_wp, &
+      'legacy Bolza fine_ratio out of expected range')
+    call assert_true(.not. cert_leg%nsig_saturated, 'legacy Bolza unexpectedly flagged nsig_saturated')
+    call assert_true(.not. cert_leg%under_resolved_nb1, 'legacy Bolza unexpectedly flagged under_resolved_nb1')
+    call assert_true(.not. cert_leg%ill_conditioned_gram, 'legacy Bolza unexpectedly flagged ill_conditioned_gram')
+    call assert_true(all(err_leg(1:3) < 1.0e-5_wp) .and. all(err_leg(4:5) > one), &
+      'legacy Bolza error estimates failed multiplicity split')
+    call assert_true(cert_leg%res_dt_max < 1.0e-5_wp, 'legacy Bolza tangential jump unexpectedly large')
+    call assert_true(cert_leg%err_fine_max > zero, 'legacy Bolza err_fine_max should be positive')
+
+    ! Multi-chart Option B Bolza at lam_1 (multiplicity 3)
+    call init_general(2, ell_bolza, tw_bolza, p_theta, 35, 20, 10, -0.8_wp, 1.0e-12_wp, 1.0e-12_wp, .true., 2, 1)
+    call init_error_test_grid()
+    call compute_error(lam_b1, 5, err_mul, sig0_in=0.1_wp, cert_out=cert_mul)
+
+    call assert_eq_int(cert_mul%mult, 3, 'multi-chart Option B Bolza cert mult /= 3')
+    call assert_true(cert_mul%gap_ratio > 1.0e5_wp, 'multi-chart Option B gap_ratio too small')
+    call assert_true(cert_mul%gram_min > 0.99_wp, 'multi-chart Option B gram_min too small')
+    call assert_true(cert_mul%fine_ratio > zero .and. cert_mul%fine_ratio < 5.0_wp, &
+      'multi-chart Option B fine_ratio out of expected range')
+    call assert_true(.not. cert_mul%nsig_saturated, 'multi-chart Option B unexpectedly flagged nsig_saturated')
+    call assert_true(.not. cert_mul%under_resolved_nb1, 'multi-chart Option B unexpectedly flagged under_resolved_nb1')
+    call assert_true(.not. cert_mul%ill_conditioned_gram, 'multi-chart Option B unexpectedly flagged ill_conditioned_gram')
+    call assert_true(all(err_mul(1:3) < 1.0e-5_wp) .and. all(err_mul(4:5) > one), &
+      'multi-chart Option B error estimates failed multiplicity split')
+    call assert_true(cert_mul%res_dt_max < 1.0e-5_wp, 'multi-chart Option B tangential jump unexpectedly large')
+    call assert_true(cert_mul%err_fine_max > zero, 'multi-chart Option B err_fine_max should be positive')
+
+    call end_test()
+  end subroutine test_surface_error_certification
 
 end program test_unit

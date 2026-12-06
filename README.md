@@ -230,7 +230,7 @@ m   value_1 values_2 ... value_k
 .      .      .          .
 ```
 
-where `value_k` is the m-th Fourier coefficient of the k-th eigenfunction with the eigenvalue in `eig`. All singular values below `sig0` will be interpreted as eigenfunctions so that should be made small enough for this task. It also automatically writes `ouf4` (`error_estimates` by default, with a `# lambda err_1 ...` header) from the same SVD/LOBPCG solve without repeating the eigensolve.
+where `value_k` is the m-th Fourier coefficient of the k-th eigenfunction with the eigenvalue in `eig`. All singular values below `sig0` will be interpreted as eigenfunctions so that should be made small enough for this task. It also automatically writes certified bounds and diagnostics to `ouf4` (`error_estimates` by default, with header `# lambda  err_1 ... err_nsig  mult  gap_ratio  gram_min  fine_ratio`) from the same SVD/LOBPCG solve without repeating the eigensolve.
 
 ### task=3
 
@@ -238,13 +238,13 @@ Reads `eig.000` (falling back to `eig` if absent; `#` comments are skipped), ass
 
 ### task=4
 
-Reads the eigenvalue list from `ouf2` (`eig` by default, with automatic fallback to `eig2.000` then `eig.000`), and produces `error_estimates` (with a `# lambda err_1 ...` header) containing a posteriori eigenvalue error bounds.
+Reads the eigenvalue list from `ouf2` (`eig` by default, with automatic fallback to `eig2.000` then `eig.000`), and produces `error_estimates` containing full-$L^2(\Sigma)$ certified eigenvalue error bounds, independent interleaved fine-grid (`2*nb1 + 1`) seam verification, inferred multiplicity `mult`, spectral gap ratio `sigma_{m+1}/sigma_m`, minimum $L^2(\Sigma)$ Gram eigenvalue `gram_min`, and `fine_ratio` (`err_fine / err_colloc`), matching `task = 2` identically:
 
-Note for this to be reliable `nb1` and `nr` need to be chosen large enough (usually 4N is a good value).
+```
+# lambda  err_1 ... err_nsig  mult  gap_ratio  gram_min  fine_ratio
+```
 
-The estimate is very rough and in future versions this should be improved. However it does give very good accuracy if enough basis functions are used. The error estimate in this version does not include rounding errors.
-
-Note that the data in `error_estimates` can be used to compute the multiplicities and distinguish these from close lying eigenvalues. Currently this is done manually by mathematica programs. Future versions should do this automatically.
+If `mult == nsig`, `fine_ratio > 5` (with nontrivial fine residual), or `gram_min < 0.1`, warnings are written to `stderr`. Note that this estimate uses floating-point arithmetic without interval rounding bounds.
 
 ### task=5
 

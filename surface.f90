@@ -39,7 +39,7 @@ module surface
 
   private
   public :: init,init_general,getrelsingval,getrelsingval_sector,get_num_sectors, &
-            writeevec,writeerror,compute_error,plot
+            writeevec,writeerror,compute_error,init_error_test_grid,err_cert_t,plot
 
   interface init
     module procedure init_legacy, init_general
@@ -91,7 +91,7 @@ module surface
   type :: surface_t
     integer :: genus = 2, npants = 0, ncuffs = 0, ncharts = 0, nseams = 0
     integer :: n1 = 0, n2 = 0, sympldim = 0
-    real(WP) :: LL = zero
+    real(WP) :: LL = zero, short_len = zero
     type(pants_geom_t), dimension(:), allocatable :: pants
     type(cuff_t), dimension(:), allocatable :: cuffs
     type(chart_t), dimension(:), allocatable :: charts
@@ -107,7 +107,7 @@ module surface
 
   type, private :: eval_buf_t
     real(WP), dimension(:,:), allocatable :: f_b, dfn_b, dftan_b
-    real(WP), dimension(:,:), allocatable :: u_w, dn_w
+    real(WP), dimension(:,:), allocatable :: u_w, dn_w, dt_w
   end type eval_buf_t
 
   type, private :: seam_block_t
@@ -119,11 +119,27 @@ module surface
     real(WP), dimension(:,:), allocatable :: R, P_chol
   end type chart_rb_t
 
+  type :: err_cert_t
+    integer :: mult = 0
+    real(WP) :: gap_ratio = zero
+    real(WP) :: gram_min = zero
+    real(WP) :: fine_ratio = one
+    real(WP) :: res_u_max = zero
+    real(WP) :: res_dn_max = zero
+    real(WP) :: res_dt_max = zero
+    real(WP) :: err_colloc_max = zero
+    real(WP) :: err_fine_max = zero
+    logical :: nsig_saturated = .false.
+    logical :: under_resolved_nb1 = .false.
+    logical :: ill_conditioned_gram = .false.
+  end type err_cert_t
+
   logical, private :: is_legacy_mode = .true.
   integer, private :: multi_svd_mode = 0
-  type(surface_t), private :: surf
+  type(surface_t), private :: surf, test_surf
   type(grid_chunk_t), dimension(:), allocatable, private :: multi_grid
   logical, private :: multi_grid_ready = .false.
+  logical, private :: test_grid_ready = .false.
 
   !----------------------------!
   ! Fenchel-Nielsen parameters !
@@ -244,6 +260,17 @@ module surface
 
   ! weights used in the quadrature formula
   real(WP), dimension(:), allocatable :: wi,w2,w3
+
+  ! saved legacy hexagon geometry and interleaved fine-grid verification arrays (read-only after init)
+  real(WP), private :: leg_centres(5) = zero, leg_radii(5) = zero, leg_sides(6) = zero, leg_short = zero
+  complex(WP), private :: leg_corners(6) = (zero, zero)
+  integer, private :: nzb2_t = 0, nzb3_t = 0, nzbi_t = 0, nb_t = 0, n1_t = 0
+  complex(WP), dimension(:), allocatable, private :: zb_r_t, zb_l_t
+  real(WP), dimension(:), allocatable, private :: rb_r_t, tb_r_t, rb_l_t, tb_l_t, rs_all_t
+  real(WP), dimension(:,:), allocatable, private :: normals_r_t, normals_l_t, tangents_r_t, tangents_l_t, cos_b_t, sin_b_t
+  integer, dimension(:), allocatable, private :: izb2_t, izb3_t, izbi_t, izbir_t, ix_all_t
+  real(WP), dimension(:), allocatable, private :: sqrt_wi_t, sqrt_w2_t, sqrt_w3_t
+  logical, dimension(:), allocatable, private :: is_neg_b_t
   
   ! size of standard cell for plotting
   real(WP) :: dl
@@ -285,6 +312,7 @@ module surface
     real(WP), dimension(:), allocatable :: r_all, theta_b
 
     is_legacy_mode = .true.
+    call deallocate_test_grids()
     call deallocate_surface_t(surf)
     call deallocate_multi_grid()
     call deallocate_legacy_arrays()
@@ -613,270 +641,32 @@ module surface
     ! Find the shortest side of the hexagon (counting only the three
     ! sides where boundary points are to be generated).
     short = minval(sides(2:4))
+    leg_centres = centres
+    leg_radii = radii
+    leg_sides = sides
+    leg_corners = corners
+    leg_short = short
 
-    ! Build piecewise Gauss-Legendre nodes and weights on each smooth sub-panel
-    ! of each boundary segment (splitting at reflection/twist discontinuities).
+    ! Build piecewise Gauss-Legendre nodes, boundary coordinates, and seam index tables.
     if(allocated(w2)) deallocate(w2)
     if(allocated(w3)) deallocate(w3)
     if(allocated(wi)) deallocate(wi)
-
-    b2(1) = sides(4)
-    b2(2) = modulo(-tw2*ell2, ell2)
-    b2(3) = modulo(sides(4) - tw2*ell2, ell2)
-    call build_gl_panels(ell2, b2, nb1, short, s2_arr, w2)
-
-    b3(1) = modulo(-tw3*ell3, ell3)
-    call build_gl_panels(ell3, b3, nb1, short, s3_arr, w3)
-
-    call build_gl_panels(sides(3), b3(1:0), nb1, short, si_arr, wi)
-
-    nzb2 = size(s2_arr)
-    nzb3 = size(s3_arr)
-    nzbi = size(si_arr)
-    nb = nzb2 + nzb3 + 2*nzbi
-
-    ! Create the arrays for the boundary points and normal vectors and
-    ! the corresponding index arrays. There are two sets of points, one
-    ! for the right-hand side and one for the left-hand side.
-
-    ! The points are saved in rectangular and Fermi coordinates. The
-    ! latter are defined as z=(r,t) when asinh(r) is the (signed)
-    ! distance from the imaginary axis and t is the (signed) distance
-    ! from z0=i of the point obtained by projecting z onto the imaginary
-    ! axis.
-
-    allocate(zb_r(nb),rb_r(nb),tb_r(nb),normals_r(nb,2),tangents_r(nb,2))
-    allocate(zb_l(nb),rb_l(nb),tb_l(nb),normals_l(nb,2),tangents_l(nb,2))
-    allocate(izb2(nb),izb3(nb),izbi(nb),izbir(nb)) ! index arrays
-
-    ! Create the arrays for the internal points, which are used to
-    ! integrate the square moduli of the basis functions.
-
+    if(allocated(rp)) deallocate(rp)
+    if(allocated(tp)) deallocate(tp)
+    if(allocated(wrp)) deallocate(wrp)
     allocate(rp(nr),tp(nr),wrp(nr))
 
-
-    ! Calculate the boundary points for each side required, and their
-    ! normal vectors. Note that the corner points are duplicated here,
-    ! since they have two normal vectors.
-    !
-    ! Tangent vectors are also calculated.  The points are generated in
-    ! the clockwise order along the boundary of the octagon on the
-    ! right-hand side of the y-axis.
-
-    ! First, generate the points on the 2nd boundary segment of the
-    ! Y-piece.    Half of this segment is the 4th side of the hexagon,
-    ! and the other half is its reflection. A second set of points with
-    ! twisting is    also generated.  Note that ell2 = 2*sides(4) and
-    ! ell3 = 2*sides(2).
-    ! For the second segment, there are two separate halfs, so the
-    ! numerical integral over this segment is also evaluated in two
-    ! parts. 
-    t0 = angle(corners(5)-centres(4))
-    do ib = 1,nzb2
-      s = s2_arr(ib)
-      if(s > sides(4)) then
-        s1 = max(zero,min(sides(4),ell2-s))
-        lr1 = .true.
-      else
-        s1 = max(zero,min(sides(4),s))
-        lr1 = .false.
-      end if
-      ss = modulo(tw2*ell2+s,ell2) ! this parameter determines zb_l
-      if(ss > sides(4)) then
-        s2 = max(zero,min(sides(4),ell2-ss))
-        lr2 = .true.
-      else
-        s2 = max(zero,min(sides(4),ss))
-        lr2 = .false.
-      end if
-      t1 = 2.0_wp*atan(exp(s1)*tan(t0/2.0_wp))
-      t2 = 2.0_wp*atan(exp(s2)*tan(t0/2.0_wp))
-      if(t1 < 0.0_wp) t1 = t1+pi
-      if(t2 < 0.0_wp) t2 = t2+pi
-      ! boundary point on the right-hand side
-      zb_r(ib) = radii(4)*(cos(t1)+iu*sin(t1))+centres(4)
-      ! normal and tangent vectors in rectangular coordinates. These are
-      ! converted into Fermi coordinates at the end of the routine.
-      normals_r(ib,:) = (/ -cos(t1), -sin(t1) /)*aimag(zb_r(ib))
-      tangents_r(ib,:) = (/ -sin(t1), cos(t1) /)*aimag(zb_r(ib))
-      ! boundary point on the left-hand side, reflected to the right-hand side
-      ! (it will be reflected back to the left later on)
-      zb_l(ib) = radii(4)*(cos(t2)+iu*sin(t2))+centres(4)
-      normals_l(ib,:) = (/ -cos(t2), -sin(t2) /)*aimag(zb_l(ib))
-      tangents_l(ib,:) = (/ -sin(t2), cos(t2) /)*aimag(zb_l(ib))
-      if(lr1) then
-        call reflect_p(centres(4),radii(4),zb_r(ib),normals_r(ib,:),tangents_r(ib,:))
-      end if
-      if(lr2) then
-        call reflect_p(centres(4),radii(4),zb_l(ib),normals_l(ib,:),tangents_l(ib,:))
-      end if
-      izb2(ib) = ib
-    end do
-    i = nzb2
-    lb2 = ell2 ! length of this segment
-
-    ! Generate the points on the 3rd boundary segment of the Y-piece. Half of
-    ! this segment is the 2nd side of the hexagon, and the other half is its
-    ! reflection. A second set of points with twisting is also generated.
-    ! Here, one should note that ell2 = 2*sides(4) and ell3 = 2*sides(2).
-    t0 = angle(corners(3)-centres(2))
-    do ib = i+1,i+nzb3
-      s = s3_arr(ib-i)
-      ss = modulo(tw3*ell3+s,ell3) ! this parameter determines zb_l
-      if(s > sides(2)) then
-        s1 = max(zero,min(sides(2),ell3-s))
-        lr1 = .true.
-      else
-        s1 = max(zero,min(sides(2),s))
-        lr1 = .false.
-      end if
-      if(ss > sides(2)) then
-        s2 = max(zero,min(sides(2),ell3-ss))
-        lr2 = .true.
-      else
-        s2 = max(zero,min(sides(2),ss))
-        lr2 = .false.
-      end if
-      t1 = 2.0_wp*atan(exp(s1)*tan(t0/2.0_wp))
-      t2 = 2.0_wp*atan(exp(s2)*tan(t0/2.0_wp))
-      if(t1 < 0.0_wp) t1 = t1+pi
-      if(t2 < 0.0_wp) t2 = t2+pi
-      ! boundary point on the right-hand side
-      zb_r(ib) = radii(2)*(cos(t1)+iu*sin(t1))+centres(2)
-      normals_r(ib,:) = (/ -cos(t1), -sin(t1) /)*aimag(zb_r(ib))
-      tangents_r(ib,:) = (/ -sin(t1), cos(t1) /)*aimag(zb_r(ib))
-      ! boundary point on the left-hand side, reflected to the right-hand side
-      ! (it will be reflected back to the left later on)
-      zb_l(ib) = radii(2)*(cos(t2)+iu*sin(t2))+centres(2)
-      normals_l(ib,:) = (/ -cos(t2), -sin(t2) /)*aimag(zb_l(ib))
-      tangents_l(ib,:) = (/ -sin(t2), cos(t2) /)*aimag(zb_l(ib))
-      if(lr1) then
-        call reflect_p(centres(2),radii(2),zb_r(ib),normals_r(ib,:),tangents_r(ib,:))
-      end if
-      if(lr2) then
-        call reflect_p(centres(2),radii(2),zb_l(ib),normals_l(ib,:),tangents_l(ib,:))
-      end if
-      izb3(ib-i) = ib
-    end do
-    i = i+nzb3
-    lb3 = ell3 ! length of this segment
-
-    ! Generate points on the 3rd side of the hexagon.  This side will be
-    ! identified with its reflection, to make a Y-piece.
-    t1 = angle(corners(4)-centres(3))
-    do ib = i+1,i+nzbi
-      s = si_arr(ib-i)
-      t2 = 2.0_wp*atan(exp(s)*tan(t1/2.0_wp))
-      if(t2 < 0.0_wp) t2 = t2+pi
-      ! points and vectors on the right-hand side
-      zb_r(ib) = radii(3)*(cos(t2)+iu*sin(t2))+centres(3)
-      normals_r(ib,:) = (/ -cos(t2), -sin(t2) /)*aimag(zb_r(ib))
-      tangents_r(ib,:) = (/ -sin(t2), cos(t2) /)*aimag(zb_r(ib))
-      ! points and vectors on the left-hand side, which are the
-      ! same up to a symmetry. The symmetry operation will be taken care
-      ! of below
-      zb_l(ib) = zb_r(ib)
-      normals_l(ib,:) = normals_r(ib,:)
-      tangents_l(ib,:) = tangents_r(ib,:)
-      izbi(ib-i) = ib
-    end do
-    i = i+nzbi
-    lbi = sides(3) ! length of this segment
-    deallocate(s2_arr, s3_arr, si_arr)
-
-    ! Reflect these points and vectors.
-    nb0 = nzbi
-    call reflect(centres(3),radii(3),zb_r(izbi(1):izbi(nb0)),normals_r(izbi(1):izbi(nb0),:),  &
-       tangents_r(izbi(1):izbi(nb0),:),zb_r(i+1:i+nb0),normals_r(i+1:i+nb0,:),tangents_r(i+1:i+nb0,:))
-    call reflect(centres(3),radii(3),zb_l(izbi(1):izbi(nb0)),normals_l(izbi(1):izbi(nb0),:),  &
-       tangents_l(izbi(1):izbi(nb0),:),zb_l(i+1:i+nb0),normals_l(i+1:i+nb0,:),tangents_l(i+1:i+nb0,:))
-    do ib = 1,nb0
-      izbir(ib) = i+ib
-    end do
-    i = i+nb0
-
-    ! get the Fermi coordinates (r,t)
-    call rect2fermi(zb_r,rb_r,tb_r)
-    call rect2fermi(zb_l,rb_l,tb_l)
-
-    ! Update the points zb_l and the vectors to be on the left-hand
-    ! side
-    rb_l = -rb_l
-    zb_l = -conjg(zb_l)
-    normals_l(:,1) = -normals_l(:,1)
-    tangents_l(:,1) = -tangents_l(:,1)
+    call build_legacy_seam_grid(nb1, short, corners, centres, radii, sides, &
+      nzb2, nzb3, nzbi, nb, lb2, lb3, lbi, w2, w3, wi, &
+      zb_r, zb_l, rb_r, tb_r, rb_l, tb_l, &
+      normals_r, normals_l, tangents_r, tangents_l, &
+      izb2, izb3, izbi, izbir)
 
     ! Compute dimension of symplectic data space and allocate symplvec
+    if(allocated(sympl)) deallocate(sympl)
+    if(allocated(dsympl)) deallocate(dsympl)
     sympldim = 2*(2*nzbi + nzb2 + nzb3)
     allocate(sympl(sympldim),dsympl(sympldim))
-   
-    ! write the points into a file
-    !open(99,file='z.dat',status='unknown')
-    !do ib = 1,nzb2
-    !   write(99,'(3G20.10)') zb_r(izb2(ib)),rb_r(izb2(ib))
-    !end do
-    !do ib = 1,nzb3
-    !   write(99,'(3G20.10)') zb_r(izb3(ib)),rb_r(izb3(ib))
-    !end do
-    !do ib = 1,nzbi
-    !   write(99,'(3G20.10)') zb_r(izbi(ib)),rb_r(izbi(ib))
-    !end do
-    !do ib = 1,nzbi
-    !   write(99,'(3G20.10)') zb_r(izbir(ib)),rb_r(izbir(ib))
-    !end do
-    !close(99)
-    !open(99,file='z2.dat',status='unknown')
-    !do ib = 1,nzb2
-    !   write(99,'(4G20.10)') zb_r(izb2(ib)),zb_l(izb2(ib))
-    !end do
-    !close(99)
-    !open(99,file='z2a.dat',status='unknown')
-    !do ib = 1,nzb2/2
-    !   write(99,'(4G20.10)') zb_r(izb2(ib)),zb_l(izb2(ib))
-    !end do
-    !close(99)
-    !open(99,file='z2b.dat',status='unknown')
-    !do ib = nzb2/2+1,nzb2
-    !   write(99,'(4G20.10)') zb_r(izb2(ib)),zb_l(izb2(ib))
-    !end do
-    !close(99)
-    !open(99,file='z3.dat',status='unknown')
-    !do ib = 1,nzb3
-    !   write(99,'(4G20.10)') zb_r(izb3(ib)),zb_l(izb3(ib))
-    !end do
-    !close(99)
-    !open(99,file='z3a.dat',status='unknown')
-    !do ib = 1,nzb3/2
-    !   write(99,'(4G20.10)') zb_r(izb3(ib)),zb_l(izb3(ib))
-    !end do
-    !close(99)
-    !open(99,file='z3b.dat',status='unknown')
-    !do ib = nzb3/2+1,nzb3
-    !   write(99,'(4G20.10)') zb_r(izb3(ib)),zb_l(izb3(ib))
-    !end do
-    !open(99,file='zr1.dat',status='unknown')
-    !do ib = 1,nzbi
-    !   write(99,'(4G20.10)') zb_r(izbi(ib)),zb_l(izbi(ib))
-    !end do
-    !close(99)
-    !open(99,file='zr2.dat',status='unknown')
-    !do ib = 1,nzbi
-    !   write(99,'(4G20.10)') zb_r(izbir(ib)),zb_l(izbir(ib))
-    !end do
-    !close(99)
-
-    ! convert the normals and tangents into (r,t)-coordinates
-    do ib = 1,nb
-      v = vect2fermi(zb_r(ib),normals_r(ib,:))
-      normals_r(ib,:) = v
-      v = vect2fermi(zb_l(ib),normals_l(ib,:))
-      normals_l(ib,:) = v
-      v = vect2fermi(zb_r(ib),tangents_r(ib,:))
-      tangents_r(ib,:) = v
-      v = vect2fermi(zb_l(ib),tangents_l(ib,:))
-      tangents_l(ib,:) = v
-    end do
-
 
     write(*,*) 'r-range of boundary data: '
     write(*,'("[",G20.12,",",G20.12,"]")') minval(rb_r),maxval(rb_r)
@@ -893,7 +683,7 @@ module surface
     ! of the onctagon
     !---------------------------------------------------------------!
     
-    LL = MIN(ell1, ell2, ell3, 2*a, 2*b, 2*c, 2*acosh(1+rc**2))
+    LL = MIN(ell1, ell2, ell3, two*a, two*b, two*c, two*asinh(rc))
 
     !---------------------------------------------------------------!
     ! Get the points used in the calculation of the overlap matrix. !
@@ -908,6 +698,164 @@ module surface
 
     return
   end subroutine genpoints
+
+  subroutine build_legacy_seam_grid(nb1_in, short_in, corners_in, centres_in, radii_in, sides_in, &
+      nzb2_o, nzb3_o, nzbi_o, nb_o, lb2_o, lb3_o, lbi_o, w2_o, w3_o, wi_o, &
+      zb_r_o, zb_l_o, rb_r_o, tb_r_o, rb_l_o, tb_l_o, &
+      normals_r_o, normals_l_o, tangents_r_o, tangents_l_o, &
+      izb2_o, izb3_o, izbi_o, izbir_o)
+    ! Build seam GL quadrature, boundary coordinates, and (r,t) normals/tangents for legacy genus-2 domain.
+    use util, only : angle
+    use fermi, only : rect2fermi, vect2fermi
+    integer, intent(in) :: nb1_in
+    real(WP), intent(in) :: short_in, centres_in(5), radii_in(5), sides_in(6)
+    complex(WP), intent(in) :: corners_in(6)
+    integer, intent(out) :: nzb2_o, nzb3_o, nzbi_o, nb_o
+    real(WP), intent(out) :: lb2_o, lb3_o, lbi_o
+    real(WP), dimension(:), allocatable, intent(out) :: w2_o, w3_o, wi_o
+    complex(WP), dimension(:), allocatable, intent(out) :: zb_r_o, zb_l_o
+    real(WP), dimension(:), allocatable, intent(out) :: rb_r_o, tb_r_o, rb_l_o, tb_l_o
+    real(WP), dimension(:,:), allocatable, intent(out) :: normals_r_o, normals_l_o, tangents_r_o, tangents_l_o
+    integer, dimension(:), allocatable, intent(out) :: izb2_o, izb3_o, izbi_o, izbir_o
+
+    real(WP) :: b2(3), b3(1), s, s1, s2, ss, t0, t1, t2, v(2)
+    real(WP), dimension(:), allocatable :: s2_arr, s3_arr, si_arr
+    integer :: ib, i, nb0
+    logical :: lr1, lr2
+
+    b2(1) = sides_in(4)
+    b2(2) = modulo(-tw2*ell2, ell2)
+    b2(3) = modulo(sides_in(4) - tw2*ell2, ell2)
+    call build_gl_panels(ell2, b2, nb1_in, short_in, s2_arr, w2_o)
+
+    b3(1) = modulo(-tw3*ell3, ell3)
+    call build_gl_panels(ell3, b3, nb1_in, short_in, s3_arr, w3_o)
+
+    call build_gl_panels(sides_in(3), b3(1:0), nb1_in, short_in, si_arr, wi_o)
+
+    nzb2_o = size(s2_arr)
+    nzb3_o = size(s3_arr)
+    nzbi_o = size(si_arr)
+    nb_o = nzb2_o + nzb3_o + 2*nzbi_o
+
+    allocate(zb_r_o(nb_o), rb_r_o(nb_o), tb_r_o(nb_o), normals_r_o(nb_o,2), tangents_r_o(nb_o,2))
+    allocate(zb_l_o(nb_o), rb_l_o(nb_o), tb_l_o(nb_o), normals_l_o(nb_o,2), tangents_l_o(nb_o,2))
+    allocate(izb2_o(nb_o), izb3_o(nb_o), izbi_o(nb_o), izbir_o(nb_o))
+
+    t0 = angle(corners_in(5)-centres_in(4))
+    do ib = 1, nzb2_o
+      s = s2_arr(ib)
+      if(s > sides_in(4)) then
+        s1 = max(zero,min(sides_in(4),ell2-s))
+        lr1 = .true.
+      else
+        s1 = max(zero,min(sides_in(4),s))
+        lr1 = .false.
+      end if
+      ss = modulo(tw2*ell2+s,ell2)
+      if(ss > sides_in(4)) then
+        s2 = max(zero,min(sides_in(4),ell2-ss))
+        lr2 = .true.
+      else
+        s2 = max(zero,min(sides_in(4),ss))
+        lr2 = .false.
+      end if
+      t1 = 2.0_wp*atan(exp(s1)*tan(t0/2.0_wp))
+      t2 = 2.0_wp*atan(exp(s2)*tan(t0/2.0_wp))
+      if(t1 < 0.0_wp) t1 = t1+pi
+      if(t2 < 0.0_wp) t2 = t2+pi
+      zb_r_o(ib) = radii_in(4)*(cos(t1)+iu*sin(t1))+centres_in(4)
+      normals_r_o(ib,:) = (/ -cos(t1), -sin(t1) /)*aimag(zb_r_o(ib))
+      tangents_r_o(ib,:) = (/ -sin(t1), cos(t1) /)*aimag(zb_r_o(ib))
+      zb_l_o(ib) = radii_in(4)*(cos(t2)+iu*sin(t2))+centres_in(4)
+      normals_l_o(ib,:) = (/ -cos(t2), -sin(t2) /)*aimag(zb_l_o(ib))
+      tangents_l_o(ib,:) = (/ -sin(t2), cos(t2) /)*aimag(zb_l_o(ib))
+      if(lr1) call reflect_p(centres_in(4),radii_in(4),zb_r_o(ib),normals_r_o(ib,:),tangents_r_o(ib,:))
+      if(lr2) call reflect_p(centres_in(4),radii_in(4),zb_l_o(ib),normals_l_o(ib,:),tangents_l_o(ib,:))
+      izb2_o(ib) = ib
+    end do
+    i = nzb2_o
+    lb2_o = ell2
+
+    t0 = angle(corners_in(3)-centres_in(2))
+    do ib = i+1, i+nzb3_o
+      s = s3_arr(ib-i)
+      ss = modulo(tw3*ell3+s,ell3)
+      if(s > sides_in(2)) then
+        s1 = max(zero,min(sides_in(2),ell3-s))
+        lr1 = .true.
+      else
+        s1 = max(zero,min(sides_in(2),s))
+        lr1 = .false.
+      end if
+      if(ss > sides_in(2)) then
+        s2 = max(zero,min(sides_in(2),ell3-ss))
+        lr2 = .true.
+      else
+        s2 = max(zero,min(sides_in(2),ss))
+        lr2 = .false.
+      end if
+      t1 = 2.0_wp*atan(exp(s1)*tan(t0/2.0_wp))
+      t2 = 2.0_wp*atan(exp(s2)*tan(t0/2.0_wp))
+      if(t1 < 0.0_wp) t1 = t1+pi
+      if(t2 < 0.0_wp) t2 = t2+pi
+      zb_r_o(ib) = radii_in(2)*(cos(t1)+iu*sin(t1))+centres_in(2)
+      normals_r_o(ib,:) = (/ -cos(t1), -sin(t1) /)*aimag(zb_r_o(ib))
+      tangents_r_o(ib,:) = (/ -sin(t1), cos(t1) /)*aimag(zb_r_o(ib))
+      zb_l_o(ib) = radii_in(2)*(cos(t2)+iu*sin(t2))+centres_in(2)
+      normals_l_o(ib,:) = (/ -cos(t2), -sin(t2) /)*aimag(zb_l_o(ib))
+      tangents_l_o(ib,:) = (/ -sin(t2), cos(t2) /)*aimag(zb_l_o(ib))
+      if(lr1) call reflect_p(centres_in(2),radii_in(2),zb_r_o(ib),normals_r_o(ib,:),tangents_r_o(ib,:))
+      if(lr2) call reflect_p(centres_in(2),radii_in(2),zb_l_o(ib),normals_l_o(ib,:),tangents_l_o(ib,:))
+      izb3_o(ib-i) = ib
+    end do
+    i = i + nzb3_o
+    lb3_o = ell3
+
+    t1 = angle(corners_in(4)-centres_in(3))
+    do ib = i+1, i+nzbi_o
+      s = si_arr(ib-i)
+      t2 = 2.0_wp*atan(exp(s)*tan(t1/2.0_wp))
+      if(t2 < 0.0_wp) t2 = t2+pi
+      zb_r_o(ib) = radii_in(3)*(cos(t2)+iu*sin(t2))+centres_in(3)
+      normals_r_o(ib,:) = (/ -cos(t2), -sin(t2) /)*aimag(zb_r_o(ib))
+      tangents_r_o(ib,:) = (/ -sin(t2), cos(t2) /)*aimag(zb_r_o(ib))
+      zb_l_o(ib) = zb_r_o(ib)
+      normals_l_o(ib,:) = normals_r_o(ib,:)
+      tangents_l_o(ib,:) = tangents_r_o(ib,:)
+      izbi_o(ib-i) = ib
+    end do
+    i = i + nzbi_o
+    lbi_o = sides_in(3)
+    deallocate(s2_arr, s3_arr, si_arr)
+
+    nb0 = nzbi_o
+    call reflect(centres_in(3),radii_in(3),zb_r_o(izbi_o(1):izbi_o(nb0)),normals_r_o(izbi_o(1):izbi_o(nb0),:),  &
+       tangents_r_o(izbi_o(1):izbi_o(nb0),:),zb_r_o(i+1:i+nb0),normals_r_o(i+1:i+nb0,:),tangents_r_o(i+1:i+nb0,:))
+    call reflect(centres_in(3),radii_in(3),zb_l_o(izbi_o(1):izbi_o(nb0)),normals_l_o(izbi_o(1):izbi_o(nb0),:),  &
+       tangents_l_o(izbi_o(1):izbi_o(nb0),:),zb_l_o(i+1:i+nb0),normals_l_o(i+1:i+nb0,:),tangents_l_o(i+1:i+nb0,:))
+    do ib = 1, nb0
+      izbir_o(ib) = i+ib
+    end do
+
+    call rect2fermi(zb_r_o, rb_r_o, tb_r_o)
+    call rect2fermi(zb_l_o, rb_l_o, tb_l_o)
+    rb_l_o = -rb_l_o
+    zb_l_o = -conjg(zb_l_o)
+    normals_l_o(:,1) = -normals_l_o(:,1)
+    tangents_l_o(:,1) = -tangents_l_o(:,1)
+
+    do ib = 1, nb_o
+      v = vect2fermi(zb_r_o(ib), normals_r_o(ib,:))
+      normals_r_o(ib,:) = v
+      v = vect2fermi(zb_l_o(ib), normals_l_o(ib,:))
+      normals_l_o(ib,:) = v
+      v = vect2fermi(zb_r_o(ib), tangents_r_o(ib,:))
+      tangents_r_o(ib,:) = v
+      v = vect2fermi(zb_l_o(ib), tangents_l_o(ib,:))
+      tangents_l_o(ib,:) = v
+    end do
+  end subroutine build_legacy_seam_grid
 
   subroutine build_gl_panels(L, breaks, nb1_in, short_len, s_out, w_out)
     ! Partition [0, L] at any interior breakpoints in breaks(:), and populate
@@ -1123,15 +1071,296 @@ module surface
     return
   end subroutine solve_sector_modes
 
-subroutine writeevec(lam,sig0,nsig,nouf,err_out)
+pure real(WP) function error_bound_const(L_val)
+    ! Strohmaier-Uski geometric prefactor c(L) mapping seam jump residuals to eigenvalue error bounds.
+    real(WP), intent(in) :: L_val
+    error_bound_const = 5.0_wp * (33.0_wp / (L_val * L_val) + 6.0_wp / L_val + one)
+  end function error_bound_const
+
+  subroutine legacy_jump_norms(r_vec, res_u, res_dn, res_dt)
+    ! Partition a legacy seam residual vector A_loc*w into [u], [dn u], and [dtan u] Euclidean norms.
+    real(WP), dimension(:), intent(in) :: r_vec
+    real(WP), intent(out) :: res_u, res_dn, res_dt
+    real(WP) :: su, sdn, sdt
+    integer :: ib, irow
+
+    su = zero
+    sdn = zero
+    sdt = zero
+    irow = 1
+    do ib = 1, nzbi
+      su = su + r_vec(irow)**2
+      sdn = sdn + r_vec(irow + 1)**2
+      irow = irow + 2
+      if(tans) then
+        sdt = sdt + r_vec(irow)**2
+        irow = irow + 1
+      end if
+      su = su + r_vec(irow)**2
+      sdn = sdn + r_vec(irow + 1)**2
+      irow = irow + 2
+      if(tans) then
+        sdt = sdt + r_vec(irow)**2
+        irow = irow + 1
+      end if
+    end do
+    do ib = 1, nzb2 + nzb3
+      su = su + r_vec(irow)**2
+      sdn = sdn + r_vec(irow + 1)**2
+      irow = irow + 2
+    end do
+    if(tans) then
+      do ib = 1, nzb2 + nzb3
+        sdt = sdt + r_vec(irow)**2
+        irow = irow + 1
+      end do
+    end if
+    res_u = sqrt(su)
+    res_dn = sqrt(sdn)
+    res_dt = sqrt(sdt)
+  end subroutine legacy_jump_norms
+
+  subroutine finalize_cert_diagnostics(isig_in, nsig_in, s_vals, gram_min_val, c_err, &
+      w_modes, ru_c, rdn_c, rdt_c, ru_f, rdn_f, rdt_f, nrms_nonmode, err_out, cert_out)
+    ! Combine collocation and fine-grid separated jump norms into sharp error bounds and certification metrics.
+    use linalg, only : norm
+    integer, intent(in) :: isig_in, nsig_in
+    real(WP), dimension(:), intent(in) :: s_vals, ru_c, rdn_c, rdt_c, ru_f, rdn_f, rdt_f, nrms_nonmode
+    real(WP), dimension(:,:), intent(in) :: w_modes
+    real(WP), intent(in) :: gram_min_val, c_err
+    real(WP), dimension(:), intent(out), optional :: err_out
+    type(err_cert_t), intent(out), optional :: cert_out
+
+    real(WP) :: denom, r_c, r_f, e_c, e_f, r_max_ratio
+    real(WP) :: max_u, max_dn, max_dt, max_ec, max_ef
+    integer :: j
+
+    max_u = zero
+    max_dn = zero
+    max_dt = zero
+    max_ec = zero
+    max_ef = zero
+    r_max_ratio = one
+
+    if(isig_in > 0) r_max_ratio = zero
+    do j = 1, isig_in
+      denom = max(one, norm(w_modes(:, j)))
+      r_c = hypot(ru_c(j), rdn_c(j)) / denom
+      r_f = hypot(ru_f(j), rdn_f(j)) / denom
+      e_c = c_err * r_c
+      e_f = c_err * r_f
+      if(present(err_out)) err_out(j) = max(e_c, e_f)
+      max_u = max(max_u, ru_c(j) / denom, ru_f(j) / denom)
+      max_dn = max(max_dn, rdn_c(j) / denom, rdn_f(j) / denom)
+      max_dt = max(max_dt, rdt_c(j) / denom, rdt_f(j) / denom)
+      max_ec = max(max_ec, e_c)
+      max_ef = max(max_ef, e_f)
+      r_max_ratio = max(r_max_ratio, r_f / max(r_c, 1.0e-16_wp))
+    end do
+
+    do j = isig_in + 1, nsig_in
+      denom = max(nrms_nonmode(j), 1.0e-16_wp)
+      r_c = hypot(ru_c(j), rdn_c(j)) / denom
+      e_c = c_err * r_c
+      if(j == 1 .and. isig_in == 0) then
+        r_f = hypot(ru_f(1), rdn_f(1)) / denom
+        e_f = c_err * r_f
+        r_max_ratio = r_f / max(r_c, 1.0e-16_wp)
+        max_u = max(ru_c(1) / denom, ru_f(1) / denom)
+        max_dn = max(rdn_c(1) / denom, rdn_f(1) / denom)
+        max_dt = max(rdt_c(1) / denom, rdt_f(1) / denom)
+        max_ec = e_c
+        max_ef = e_f
+        if(present(err_out)) err_out(1) = max(e_c, e_f)
+      else
+        if(present(err_out)) err_out(j) = e_c
+      end if
+    end do
+
+    if(present(cert_out)) then
+      cert_out%mult = isig_in
+      if(isig_in == 0) then
+        cert_out%gap_ratio = one
+      else if(isig_in >= nsig_in) then
+        cert_out%gap_ratio = zero
+      else
+        cert_out%gap_ratio = s_vals(isig_in + 1) / max(s_vals(isig_in), 1.0e-16_wp)
+      end if
+      cert_out%gram_min = gram_min_val
+      cert_out%fine_ratio = r_max_ratio
+      cert_out%res_u_max = max_u
+      cert_out%res_dn_max = max_dn
+      cert_out%res_dt_max = max_dt
+      cert_out%err_colloc_max = max_ec
+      cert_out%err_fine_max = max_ef
+      cert_out%nsig_saturated = (isig_in >= nsig_in)
+      cert_out%under_resolved_nb1 = (r_max_ratio > 5.0_wp .and. max_ef > 100.0_wp * rtol)
+      cert_out%ill_conditioned_gram = (isig_in > 1 .and. gram_min_val < 0.1_wp)
+    end if
+  end subroutine finalize_cert_diagnostics
+
+  subroutine compute_orthonormal_modes_legacy(lam, sig0_in, nsig_in, isig_out, w_out, nrms_out, &
+      caller_name, err_out, cert_out)
+    ! Solve smallest modes on legacy genus-2 domain, normalize via central-difference Green's formula,
+    ! orthonormalize degenerate subspaces, and optionally compute interleaved fine-grid error bounds.
+    use linalg, only : rsvddcmp, norm
+    real(WP), intent(in) :: lam, sig0_in
+    integer, intent(in) :: nsig_in
+    integer, intent(out) :: isig_out
+    real(WP), dimension(:,:), intent(out) :: w_out
+    real(WP), dimension(:), intent(out) :: nrms_out
+    character(len=*), intent(in) :: caller_name
+    real(WP), dimension(:), intent(out), optional :: err_out
+    type(err_cert_t), intent(out), optional :: cert_out
+
+    real(WP), dimension(:,:), allocatable :: A_loc, B_loc, Aw_colloc, sw1, sw2, sw_minus
+    real(WP), dimension(:,:), allocatable :: minner, esv, tildew, tilde_Aw, w_nonmode_1
+    real(WP), dimension(:), allocatable :: s, nrms_tmp, esigs, collar_nrms
+    real(WP), dimension(:), allocatable :: ru_c, rdn_c, rdt_c, ru_f, rdn_f, rdt_f
+    real(WP) :: deltalam, symplform, normconst, gram_min_val, c_err
+    integer :: ns, j, i, im, nb11, nf_test
+    logical :: need_cert
+
+    ns = min(nbc, n2)
+    if(nsig_in < 1 .or. nsig_in > ns) then
+      call fatal_error('Error in ' // trim(caller_name) // ': nsig out of valid range.')
+    end if
+    need_cert = present(err_out) .or. present(cert_out)
+    if(present(err_out)) then
+      if(size(err_out) < nsig_in) call fatal_error('Error in ' // trim(caller_name) // ': err_out too small.')
+    end if
+
+    nb11 = 2 * n1
+    allocate(A_loc(n1, n2), B_loc(nb11, n2), nrms_tmp(n2), s(nsig_in))
+    call getAB_local(lam, A_loc, B_loc, nrms_out)
+    call solve_sector_modes(A_loc, B_loc, nsig_in, s, w_out(1:n2, 1:nsig_in))
+
+    isig_out = 0
+    do j = 1, nsig_in
+      if(s(j) < sig0_in) isig_out = isig_out + 1
+    end do
+    if(isig_out == 0) then
+      write(error_unit, '(A,A,A,G14.6,A,G14.6,A)') &
+        'Warning in ', trim(caller_name), ': No singular value below sig0 at lam = ', &
+        lam, ' (s(1) = ', s(1), ').'
+    end if
+
+    if(need_cert) then
+      allocate(Aw_colloc(n1, nsig_in), collar_nrms(nsig_in))
+      do j = 1, nsig_in
+        Aw_colloc(:, j) = matmul(A_loc, w_out(1:n2, j))
+        collar_nrms(j) = norm(w_out(1:n2, j))
+      end do
+    end if
+
+    gram_min_val = zero
+    if(isig_out >= 1) then
+      allocate(sw1(nb11, isig_out), sw2(nb11, isig_out))
+      deltalam = max(1.0e-5_wp, rtol**(one / 3.0_wp)) * max(one, abs(lam))
+      do j = 1, isig_out
+        sw1(:, j) = matmul(B_loc, w_out(1:n2, j))
+      end do
+      call getAB_local(lam + deltalam, A_loc, B_loc, nrms_tmp)
+      do j = 1, isig_out
+        sw2(:, j) = matmul(B_loc, w_out(1:n2, j))
+      end do
+      if(lam > deltalam) then
+        allocate(sw_minus(nb11, isig_out))
+        call getAB_local(lam - deltalam, A_loc, B_loc, nrms_tmp)
+        do j = 1, isig_out
+          sw_minus(:, j) = matmul(B_loc, w_out(1:n2, j))
+          sw2(:, j) = (sw2(:, j) - sw_minus(:, j)) / (two * deltalam)
+        end do
+        deallocate(sw_minus)
+      else
+        do j = 1, isig_out
+          sw2(:, j) = (sw2(:, j) - sw1(:, j)) / deltalam
+        end do
+      end if
+
+      do j = 1, isig_out
+        symplform = zero
+        do im = 1, sympldim
+          symplform = symplform - sw1(sympl(im), j) * sw2(dsympl(im), j) + &
+                      sw1(dsympl(im), j) * sw2(sympl(im), j)
+        end do
+        if(abs(symplform) <= beta / eps) then
+          call fatal_error('Error in ' // trim(caller_name) // ': Symplectic norm is zero.')
+        end if
+        normconst = sqrt(abs(symplform))
+        w_out(:, j) = w_out(:, j) / normconst
+        if(need_cert) Aw_colloc(:, j) = Aw_colloc(:, j) / normconst
+        if(isig_out > 1) then
+          sw1(:, j) = sw1(:, j) / normconst
+          sw2(:, j) = sw2(:, j) / normconst
+        end if
+      end do
+
+      if(isig_out > 1) then
+        allocate(minner(isig_out, isig_out), esv(isig_out, isig_out), esigs(isig_out), tildew(n2, isig_out))
+        if(need_cert) allocate(tilde_Aw(n1, isig_out))
+        do i = 1, isig_out
+          minner(i, i) = one
+          do j = i + 1, isig_out
+            symplform = zero
+            do im = 1, sympldim
+              symplform = symplform - sw1(sympl(im), i) * sw2(dsympl(im), j) + &
+                          sw1(dsympl(im), i) * sw2(sympl(im), j)
+            end do
+            minner(i, j) = symplform
+            minner(j, i) = symplform
+          end do
+        end do
+        call rsvddcmp(minner, esigs, esv)
+        gram_min_val = minval(esigs(1:isig_out))
+        tildew = matmul(w_out(:, 1:isig_out), esv)
+        if(need_cert) tilde_Aw = matmul(Aw_colloc(:, 1:isig_out), esv)
+        do i = 1, isig_out
+          if(esigs(i) <= zero) then
+            call fatal_error('Error in ' // trim(caller_name) // ': Non-positive overlap singular value.')
+          end if
+          w_out(:, i) = tildew(:, i) / sqrt(esigs(i))
+          if(need_cert) Aw_colloc(:, i) = tilde_Aw(:, i) / sqrt(esigs(i))
+        end do
+        if(need_cert) deallocate(tilde_Aw)
+        deallocate(minner, esv, esigs, tildew)
+      else
+        gram_min_val = one
+      end if
+      deallocate(sw1, sw2)
+    end if
+
+    if(need_cert) then
+      nf_test = max(1, isig_out)
+      allocate(ru_c(nsig_in), rdn_c(nsig_in), rdt_c(nsig_in), &
+               ru_f(nf_test), rdn_f(nf_test), rdt_f(nf_test))
+      do j = 1, nsig_in
+        call legacy_jump_norms(Aw_colloc(:, j), ru_c(j), rdn_c(j), rdt_c(j))
+      end do
+      if(isig_out >= 1) then
+        call eval_fine_residuals_legacy(lam, w_out(:, 1:isig_out), ru_f, rdn_f, rdt_f)
+      else
+        allocate(w_nonmode_1(n2, 1))
+        w_nonmode_1(:, 1) = w_out(:, 1)
+        call eval_fine_residuals_legacy(lam, w_nonmode_1, ru_f, rdn_f, rdt_f)
+        deallocate(w_nonmode_1)
+      end if
+      c_err = error_bound_const(LL)
+      call finalize_cert_diagnostics(isig_out, nsig_in, s, gram_min_val, c_err, &
+        w_out(:, 1:max(1, isig_out)), ru_c, rdn_c, rdt_c, ru_f, rdn_f, rdt_f, &
+        collar_nrms, err_out=err_out, cert_out=cert_out)
+      deallocate(ru_c, rdn_c, rdt_c, ru_f, rdn_f, rdt_f, Aw_colloc, collar_nrms)
+    end if
+
+    deallocate(A_loc, B_loc, nrms_tmp, s)
+  end subroutine compute_orthonormal_modes_legacy
+
+subroutine writeevec(lam,sig0,nsig,nouf,err_out,cert_out)
     ! write the eigenvector(s) corresponding to eigenvalue lam into a file
     ! These vectors are coefficients of the modes. If nsig > 1, multiplicity of
     ! the eigenvalue is assumed.
     ! Here the eigenvector coefficients are for non-normalized
-    ! eigenfunctions. 
-    use linalg, only : subspace_svd, rlinsolve, rsvddcmp, norm
-    use basis, only : fz_both
-    use util, only : sort
+    ! eigenfunctions.
     implicit none
 
     real(WP), intent(in) :: lam
@@ -1139,219 +1368,90 @@ subroutine writeevec(lam,sig0,nsig,nouf,err_out)
     integer, intent(in) :: nsig ! (max) number of singular vectors requested
     integer, intent(in) :: nouf ! output channel number
     real(WP), dimension(:), intent(out), optional :: err_out
+    type(err_cert_t), intent(out), optional :: cert_out
 
-    integer :: isig ! number of small singular values
-
-    real(WP) :: err1, deltalam, c_err
-    real(WP) :: symplform, normconst
-    real(WP), dimension(:,:), allocatable :: Rmat, A_loc, B_loc
-    real(WP), dimension(:,:), allocatable :: v,w,w_orig,sw1,sw2, tildew
+    integer :: isig
+    real(WP), dimension(:,:), allocatable :: w, w_orig
     complex(WP), dimension(:,:), allocatable :: cmplxw
-    real(WP), dimension(:,:), allocatable :: esu, esv
-    real(WP), dimension(:), allocatable :: esigs, wreal, nrms_loc, nrms_tmp
-
-    integer, dimension(:), allocatable :: ix
-
-    real(WP), dimension(:), allocatable :: s
-    integer :: im,ns,j,i,m
-    complex(WP) :: twist1,twist2,twist3
-    real(WP) :: el
+    real(WP), dimension(:), allocatable :: nrms_loc
+    integer :: im, j, m
     character(len=12) :: muoto
-    integer :: n12,n22,nb11
-
-    real(WP), dimension(:,:), allocatable :: minner ! matrix of inner product of degenerate eigenvalues
 
     if(.not. is_legacy_mode) then
-      call writeevec_multi(lam, sig0, nsig, nouf, err_out=err_out)
+      call writeevec_multi(lam, sig0, nsig, nouf, err_out=err_out, cert_out=cert_out)
       return
     end if
 
-    ns = min(nbc,n2)
+    allocate(w(n2, nsig), w_orig(n2, nsig), nrms_loc(n2))
+    call compute_orthonormal_modes_legacy(lam, sig0, nsig, isig, w, nrms_loc, &
+      'writeevec', err_out=err_out, cert_out=cert_out)
 
-    if(nsig < 1 .or. nsig > ns) then
-      call fatal_error('Error in writeevec: nsig out of valid range.')
-    end if
-
-    allocate(w(n2,nsig), w_orig(n2,nsig))
-    allocate(A_loc(n1,n2), B_loc(2*n1,n2), nrms_loc(n2), nrms_tmp(n2))
-
-    call getAB_local(lam, A_loc, B_loc, nrms_loc)
-    n12 = n1
-    n22 = n2
-    nb11 = 2*n1
-    allocate(s(nsig))
-    allocate(sw1(nb11,nsig))
-    allocate(sw2(nb11,nsig))
-    call solve_sector_modes(A_loc, B_loc, nsig, s, w)
-    if(present(err_out)) then
-      if(size(err_out) < nsig) then
-        call fatal_error('Error in writeevec: err_out too small.')
-      end if
-      c_err = 5.0_wp * (33.0_wp / (LL**2) + 6.0_wp / LL + one)
-      do j = 1, nsig
-        err_out(j) = c_err * norm(matmul(A_loc, w(:, j))) / norm(w(:, j))
-      end do
-    end if
-
-   
-    ! time to count how many eigenvalue we have
-    isig =0
-    do j = 1,nsig
-        if(s(j)<sig0) then
-          isig = isig + 1
-        end if
-    end do
-    if(isig == 0) then
-      write(error_unit, '(A,G14.6,A,G14.6,A)') &
-        'Warning in writeevec: No singular value below sig0 at lam = ', lam, ' (s(1) = ', s(1), ').'
-    end if
-
-    ! Use Green's formula to normalize the basis function (this needs reasonable accuracy in the solvers)
-    deltalam = 1000.0_wp * max(one, abs(lam)) * sqrt(eps)
-    do j = 1,isig
-        sw1(:,j) = MATMUL(B_loc(:,:),w(:,j))
-    end do
-    call getAB_local(lam + deltalam, A_loc, B_loc, nrms_tmp)
-    do j = 1,isig
-        sw2(:,j) = MATMUL(B_loc(:,:),w(:,j))
-    end do
-    do j = 1,isig
-         sw2(:,j) = ( sw2(:,j) - sw1(:,j) ) / deltalam
-    end do
-    do j = 1,isig
-        symplform = 0.0_wp
-        do im = 1,sympldim
-         symplform = symplform - sw1(sympl(im),j)*sw2(dsympl(im),j) + sw1(dsympl(im),j)*sw2(sympl(im),j)
-        end do
-        if(abs(symplform) <= beta/eps) then
-          call fatal_error('Error in writeevec: Symplectic norm is zero.')
-        end if
-        normconst = sqrt(abs(symplform))
-        w(:,j) = w(:,j) / normconst
-        ! in case isig > 1 we will need sw1 and sw2 for normalization later on
-        if (isig > 1) then
-          sw1(:,j) = sw1(:,j) / normconst
-          sw2(:,j) = sw2(:,j) / normconst
-        end if
-    end do
-
-    ! in case isig>1 lets orthonormalize the basis. We can compute the real a and complex inner products
-    if (isig > 1) then
-     allocate(minner(isig,isig))
-     ! now upper and lower triangular part assuming that we are more or less self-adjoint
-     ! if boundary quasi-orthogonality holds this is in vain. On the other hand it does not do any harm either
-     ! to orthogonalise again
-     do i = 1,isig
-      ! we already computed the diagonal
-      minner(i,i) = 1.0_wp
-      do j = i+1 , isig
-      symplform = 0.0_wp
-        do im = 1,sympldim
-         symplform = symplform - sw1(sympl(im),i)*sw2(dsympl(im),j) +  sw1(dsympl(im),i)*sw2(sympl(im),j)
-        end do
-      minner(i,j) = symplform
-      minner(j,i) = minner(i,j)
-      end do
-     end do 
-     ! now find an ONB using spectral decomposition
-     allocate(esu(isig,isig),esv(isig,isig),esigs(isig))
-     ! write(*,*) minner
-     call rsvddcmp(minner,esigs,esv)
-     allocate(tildew(n2,isig))
-     do i=1,isig
-      tildew(:,i) = zero
-      do j = 1,isig
-       tildew(:,i) = tildew(:,i) + esv(j,i)*w(:,j)
-      end do
-      if(esigs(i) <= zero) then
-        call fatal_error('Error in writeevec: Non-positive overlap singular value.')
-      end if
-      w(:,i) = tildew(:,i)/sqrt(esigs(i))
-     end do
-     deallocate(minner,esu,esv,esigs,tildew)
-    end if
-    
-    !we would like to have that with respect to the original basis (without normalization)        
+    ! translate back to unnormalized real then complex Fourier coefficients
     w_orig = zero
-    do j = 1,isig
-        do im = 1,n2
-         w_orig(orig_col(im),j) = w(im,j)/nrms_loc(im)
-        end do
+    do j = 1, isig
+      do im = 1, n2
+        w_orig(orig_col(im), j) = w(im, j) / nrms_loc(im)
+      end do
     end do
-    deallocate(A_loc, B_loc, nrms_loc, nrms_tmp)
-    ! check whether the output is to be formatted or unformatted
-    inquire(nouf,form=muoto)
-    
-    allocate(cmplxw(n2,isig))
+    deallocate(nrms_loc)
 
-    ! now translate back to the complex basis
-    do j = 1,isig
-     call tocomplex(w_orig(:,j),cmplxw(:,j))
+    inquire(nouf, form=muoto)
+    allocate(cmplxw(n2, isig))
+    do j = 1, isig
+      call tocomplex(w_orig(:, j), cmplxw(:, j))
     end do
 
-    ! save the (right) nsig eigenvectors with singular value smaller than sig0 into the output file
-    if(muoto=='FORMATTED') then
-      !write(nouf,*) n2
-      do im = 1,n2
+    if(muoto == 'FORMATTED') then
+      do im = 1, n2
         if(im <= 2*N+1) then
-          m = im-1-N
+          m = im - 1 - N
         else
-          m = im-3*N-2
+          m = im - 3*N - 2
         end if
-        write(nouf,'(I5)',advance='no') m
-        do j = 1,isig
-            write(nouf,'(2G20.10)',advance='no') cmplxw(im,j)
+        write(nouf, '(I5)', advance='no') m
+        do j = 1, isig
+          write(nouf, '(2G20.10)', advance='no') cmplxw(im, j)
         end do
-        write(nouf,*) 
+        write(nouf, *)
       end do
     else
       write(nouf) n2
-      do j = 1,isig
-          write(nouf) cmplxw(:,j)
+      do j = 1, isig
+        write(nouf) cmplxw(:, j)
       end do
     end if
 
-    
-    deallocate(s,w,w_orig,cmplxw,sw1,sw2)
+    deallocate(w, w_orig, cmplxw)
     return
   end subroutine writeevec
 
 
-
-  subroutine compute_error(lam, nsig, err_out)
-    ! Compute rigorous a posteriori eigenvalue error bounds for lam (thread-safe).
-    use linalg, only : norm
+  subroutine compute_error(lam, nsig, err_out, sig0_in, cert_out)
+    ! Compute certified a posteriori eigenvalue error bounds for lam (thread-safe).
     implicit none
     real(WP), intent(in) :: lam
     integer, intent(in) :: nsig
     real(WP), dimension(:), intent(out) :: err_out
+    real(WP), intent(in), optional :: sig0_in
+    type(err_cert_t), intent(out), optional :: cert_out
 
-    real(WP), dimension(:,:), allocatable :: A_loc, B_loc, w
-    real(WP), dimension(:), allocatable :: s, nrms_loc
-    integer :: ns, j
+    real(WP), dimension(:,:), allocatable :: w
+    real(WP), dimension(:), allocatable :: nrms_loc
+    real(WP) :: sig0_eff
+    integer :: isig
+
+    sig0_eff = 0.05_wp
+    if(present(sig0_in)) sig0_eff = sig0_in
 
     if(.not. is_legacy_mode) then
-      call compute_error_multi(lam, nsig, err_out)
+      call compute_error_multi(lam, nsig, err_out, sig0_eff, cert_out)
       return
     end if
 
-    ns = min(nbc, n2)
-    if(nsig < 1 .or. nsig > ns .or. size(err_out) < nsig) then
-      call fatal_error('Error in compute_error: nsig out of valid range.')
-    end if
-
-    allocate(A_loc(n1, n2), B_loc(2*n1, n2), nrms_loc(n2))
-    allocate(w(n2, nsig), s(nsig))
-
-    call getAB_local(lam, A_loc, B_loc, nrms_loc)
-    call solve_sector_modes(A_loc, B_loc, nsig, s, w)
-
-    do j = 1, nsig
-      err_out(j) = 5.0_wp * (33.0_wp / (LL**2) + 6.0_wp / LL + one) * &
-                   norm(matmul(A_loc, w(:, j))) / norm(w(:, j))
-    end do
-
-    deallocate(A_loc, B_loc, nrms_loc, w, s)
+    allocate(w(n2, nsig), nrms_loc(n2))
+    call compute_orthonormal_modes_legacy(lam, sig0_eff, nsig, isig, w, nrms_loc, &
+      'compute_error', err_out=err_out, cert_out=cert_out)
+    deallocate(w, nrms_loc)
     return
   end subroutine compute_error
 
@@ -2211,6 +2311,418 @@ subroutine tocomplex(x,y)
     if(allocated(zgrid)) deallocate(zgrid)
   end subroutine deallocate_legacy_arrays
 
+  subroutine deallocate_test_grids()
+    ! Release independent interleaved fine-grid verification arrays for both modes.
+    if(allocated(zb_r_t)) deallocate(zb_r_t)
+    if(allocated(zb_l_t)) deallocate(zb_l_t)
+    if(allocated(rb_r_t)) deallocate(rb_r_t)
+    if(allocated(tb_r_t)) deallocate(tb_r_t)
+    if(allocated(rb_l_t)) deallocate(rb_l_t)
+    if(allocated(tb_l_t)) deallocate(tb_l_t)
+    if(allocated(normals_r_t)) deallocate(normals_r_t)
+    if(allocated(normals_l_t)) deallocate(normals_l_t)
+    if(allocated(tangents_r_t)) deallocate(tangents_r_t)
+    if(allocated(tangents_l_t)) deallocate(tangents_l_t)
+    if(allocated(izb2_t)) deallocate(izb2_t)
+    if(allocated(izb3_t)) deallocate(izb3_t)
+    if(allocated(izbi_t)) deallocate(izbi_t)
+    if(allocated(izbir_t)) deallocate(izbir_t)
+    if(allocated(sqrt_wi_t)) deallocate(sqrt_wi_t)
+    if(allocated(sqrt_w2_t)) deallocate(sqrt_w2_t)
+    if(allocated(sqrt_w3_t)) deallocate(sqrt_w3_t)
+    if(allocated(rs_all_t)) deallocate(rs_all_t)
+    if(allocated(ix_all_t)) deallocate(ix_all_t)
+    if(allocated(is_neg_b_t)) deallocate(is_neg_b_t)
+    if(allocated(cos_b_t)) deallocate(cos_b_t)
+    if(allocated(sin_b_t)) deallocate(sin_b_t)
+    nzb2_t = 0; nzb3_t = 0; nzbi_t = 0; nb_t = 0; n1_t = 0
+    call deallocate_surface_t(test_surf)
+    test_grid_ready = .false.
+  end subroutine deallocate_test_grids
+
+  subroutine build_legacy_test_grid()
+    ! Build interleaved fine boundary grid (nb1_test = 2*nb1 + 1) for legacy error verification.
+    use util, only : sort
+    real(WP), dimension(:), allocatable :: w2_t, w3_t, wi_t, r_all_t, theta_t
+    real(WP) :: lb2_t, lb3_t, lbi_t
+    integer :: nall_t, m, nb1_test
+
+    nb1_test = 2 * nb1 + 1
+    call build_legacy_seam_grid(nb1_test, leg_short, leg_corners, leg_centres, leg_radii, leg_sides, &
+      nzb2_t, nzb3_t, nzbi_t, nb_t, lb2_t, lb3_t, lbi_t, w2_t, w3_t, wi_t, &
+      zb_r_t, zb_l_t, rb_r_t, tb_r_t, rb_l_t, tb_l_t, &
+      normals_r_t, normals_l_t, tangents_r_t, tangents_l_t, &
+      izb2_t, izb3_t, izbi_t, izbir_t)
+
+    n1_t = 2 * (nzb2_t + nzb3_t) + 4 * nzbi_t + merge(nzb2_t + nzb3_t + 2 * nzbi_t, 0, tans)
+    allocate(sqrt_wi_t(nzbi_t), sqrt_w2_t(nzb2_t), sqrt_w3_t(nzb3_t))
+    sqrt_wi_t = sqrt(wi_t)
+    sqrt_w2_t = sqrt(w2_t)
+    sqrt_w3_t = sqrt(w3_t)
+    deallocate(w2_t, w3_t, wi_t)
+
+    nall_t = 2 * nb_t + nr
+    allocate(r_all_t(nall_t), rs_all_t(nall_t), ix_all_t(nall_t), is_neg_b_t(2 * nb_t), theta_t(2 * nb_t))
+    r_all_t(1:nb_t) = rb_r_t(1:nb_t)
+    r_all_t(nb_t + 1:2 * nb_t) = rb_l_t(1:nb_t)
+    r_all_t(2 * nb_t + 1:nall_t) = rp(1:nr)
+    call sort(abs(r_all_t), rs_all_t, ix_all_t)
+    is_neg_b_t(1:nb_t) = (rb_r_t(1:nb_t) < zero)
+    is_neg_b_t(nb_t + 1:2 * nb_t) = (rb_l_t(1:nb_t) < zero)
+    theta_t(1:nb_t) = twopi * tb_r_t(1:nb_t) / ell1 - pi * tw1
+    theta_t(nb_t + 1:2 * nb_t) = twopi * tb_l_t(1:nb_t) / ell1 + pi * tw1
+    allocate(cos_b_t(2 * nb_t, N), sin_b_t(2 * nb_t, N))
+    do m = 1, N
+      cos_b_t(:, m) = roottwo * cos(real(m, wp) * theta_t)
+      sin_b_t(:, m) = roottwo * sin(real(m, wp) * theta_t)
+    end do
+    deallocate(r_all_t, theta_t)
+  end subroutine build_legacy_test_grid
+
+  subroutine build_multi_test_grid()
+    ! Build interleaved fine boundary grid (nb1_test = 2*nb1 + 1) sharing collar quadrature with surf.
+    use util, only : sort, gauss_legendre
+    use fermi, only : rect2fermi, vect2fermi
+    integer :: K, P, C, seam_idx, cuff_id, ib, npts, c1, c2, j, m, nall, nrc, nb1_test
+    integer :: p1, p2, p_idx, s1_loc, s2_loc, stride, irow
+    integer, dimension(:), allocatable :: seam_cuff_id, ch_pt_pos
+    real(WP), dimension(:), allocatable :: s_arr, w_arr, r_all, theta_b
+    real(WP) :: L_cuff, tau_c, s_val, s2_val, brk3(3), empty_brk(1)
+    real(WP) :: r1, t1_v, r2, t2_v, n_rt1(2), t_rt1(2), n_rt2(2), t_rt2(2), n_rect1(2), t_rect1(2)
+    real(WP) :: n_rect2(2), t_rect2(2)
+    complex(WP) :: z1, z2
+
+    nb1_test = 2 * nb1 + 1
+    P = surf%npants
+    C = surf%ncuffs
+    K = surf%ncharts
+
+    test_surf%genus = surf%genus
+    test_surf%npants = P
+    test_surf%ncuffs = C
+    test_surf%ncharts = K
+    test_surf%nseams = surf%nseams
+    test_surf%n2 = surf%n2
+    test_surf%short_len = surf%short_len
+    allocate(test_surf%pants(P), test_surf%cuffs(C), test_surf%charts(K), test_surf%seams(surf%nseams))
+    test_surf%pants = surf%pants
+    test_surf%cuffs = surf%cuffs
+
+    do j = 1, K
+      test_surf%charts(j)%chart_id = surf%charts(j)%chart_id
+      test_surf%charts(j)%pants_r = surf%charts(j)%pants_r
+      test_surf%charts(j)%pants_l = surf%charts(j)%pants_l
+      test_surf%charts(j)%paired_cuff = surf%charts(j)%paired_cuff
+      test_surf%charts(j)%is_paired = surf%charts(j)%is_paired
+      test_surf%charts(j)%ell_ref = surf%charts(j)%ell_ref
+      test_surf%charts(j)%tau_ref = surf%charts(j)%tau_ref
+      test_surf%charts(j)%N_k = surf%charts(j)%N_k
+      test_surf%charts(j)%n2 = surf%charts(j)%n2
+      test_surf%charts(j)%col_start = surf%charts(j)%col_start
+      test_surf%charts(j)%col_end = surf%charts(j)%col_end
+      test_surf%charts(j)%r_min = surf%charts(j)%r_min
+      test_surf%charts(j)%r_max = surf%charts(j)%r_max
+      test_surf%charts(j)%rc = surf%charts(j)%rc
+      test_surf%charts(j)%nr_col = surf%charts(j)%nr_col
+      test_surf%charts(j)%nb_pts = 0
+      test_surf%charts(j)%nb_rows = 0
+      nrc = surf%charts(j)%nr_col
+      allocate(test_surf%charts(j)%rp(nrc), test_surf%charts(j)%wrp(nrc))
+      test_surf%charts(j)%rp = surf%charts(j)%rp
+      test_surf%charts(j)%wrp = surf%charts(j)%wrp
+    end do
+
+    allocate(seam_cuff_id(test_surf%nseams))
+    do p_idx = 1, P
+      seam_cuff_id(p_idx) = 0
+    end do
+    seam_idx = P
+    do cuff_id = 1, C
+      if(.not. test_surf%cuffs(cuff_id)%is_paired_axis) then
+        seam_idx = seam_idx + 1
+        seam_cuff_id(seam_idx) = cuff_id
+      end if
+    end do
+
+    stride = merge(3, 2, tans)
+    irow = 1
+    empty_brk(1) = zero
+    do seam_idx = 1, test_surf%nseams
+      cuff_id = seam_cuff_id(seam_idx)
+      if(cuff_id == 0) then
+        p_idx = seam_idx
+        call build_gl_panels(test_surf%pants(p_idx)%b, empty_brk(1:0), nb1_test, test_surf%short_len, s_arr, w_arr)
+        c1 = test_surf%pants(p_idx)%chart_id
+        c2 = c1
+      else
+        L_cuff = test_surf%cuffs(cuff_id)%length
+        tau_c = test_surf%cuffs(cuff_id)%twist
+        brk3 = [half * L_cuff, modulo(half * L_cuff - tau_c * L_cuff, L_cuff), modulo(-tau_c * L_cuff, L_cuff)]
+        call build_gl_panels(L_cuff, brk3, nb1_test, test_surf%short_len, s_arr, w_arr)
+        p1 = test_surf%cuffs(cuff_id)%pants_id(1)
+        p2 = test_surf%cuffs(cuff_id)%pants_id(2)
+        c1 = test_surf%pants(p1)%chart_id
+        c2 = test_surf%pants(p2)%chart_id
+      end if
+      npts = size(s_arr)
+      test_surf%seams(seam_idx)%chart1 = c1
+      test_surf%seams(seam_idx)%chart2 = c2
+      test_surf%seams(seam_idx)%npts = npts
+      test_surf%seams(seam_idx)%a_row_start = irow
+      allocate(test_surf%seams(seam_idx)%idx1(npts), test_surf%seams(seam_idx)%idx2(npts), &
+               test_surf%seams(seam_idx)%b_row1(npts), test_surf%seams(seam_idx)%b_row2(npts), &
+               test_surf%seams(seam_idx)%sqrt_w(npts))
+      test_surf%seams(seam_idx)%sqrt_w = sqrt(w_arr)
+      test_surf%charts(c1)%nb_pts = test_surf%charts(c1)%nb_pts + npts
+      test_surf%charts(c2)%nb_pts = test_surf%charts(c2)%nb_pts + npts
+      irow = irow + stride * npts
+      deallocate(s_arr, w_arr)
+    end do
+    test_surf%n1 = irow - 1
+
+    allocate(ch_pt_pos(K))
+    ch_pt_pos = 1
+    do j = 1, K
+      nall = test_surf%charts(j)%nb_pts
+      allocate(test_surf%charts(j)%zb(nall), test_surf%charts(j)%rb(nall), test_surf%charts(j)%tb(nall), &
+               test_surf%charts(j)%normals_rt(nall, 2), test_surf%charts(j)%tangents_rt(nall, 2))
+    end do
+
+    do seam_idx = 1, test_surf%nseams
+      cuff_id = seam_cuff_id(seam_idx)
+      if(cuff_id == 0) then
+        p_idx = seam_idx
+        call build_gl_panels(test_surf%pants(p_idx)%b, empty_brk(1:0), nb1_test, test_surf%short_len, s_arr, w_arr)
+      else
+        L_cuff = test_surf%cuffs(cuff_id)%length
+        tau_c = test_surf%cuffs(cuff_id)%twist
+        brk3 = [half * L_cuff, modulo(half * L_cuff - tau_c * L_cuff, L_cuff), modulo(-tau_c * L_cuff, L_cuff)]
+        call build_gl_panels(L_cuff, brk3, nb1_test, test_surf%short_len, s_arr, w_arr)
+        p1 = test_surf%cuffs(cuff_id)%pants_id(1)
+        p2 = test_surf%cuffs(cuff_id)%pants_id(2)
+        s1_loc = test_surf%pants(p1)%inv_perm(test_surf%cuffs(cuff_id)%slot_id(1))
+        s2_loc = test_surf%pants(p2)%inv_perm(test_surf%cuffs(cuff_id)%slot_id(2))
+      end if
+      c1 = test_surf%seams(seam_idx)%chart1
+      c2 = test_surf%seams(seam_idx)%chart2
+      npts = test_surf%seams(seam_idx)%npts
+      do ib = 1, npts
+        s_val = s_arr(ib)
+        if(cuff_id == 0) then
+          call arc_on_semicircle(test_surf%pants(p_idx)%centres(3), test_surf%pants(p_idx)%radii(3), &
+            test_surf%pants(p_idx)%corners(3), test_surf%pants(p_idx)%corners(4), s_val, z1, n_rect1, t_rect1)
+          call reflect_unit_circle(z1, n_rect1, t_rect1, .true., z2, n_rect2, t_rect2)
+          call rect2fermi(z1, r1, t1_v); call rect2fermi(z2, r2, t2_v)
+          n_rt1 = vect2fermi(z1, n_rect1); t_rt1 = vect2fermi(z1, t_rect1)
+          n_rt2 = vect2fermi(z2, n_rect2); t_rt2 = vect2fermi(z2, t_rect2)
+          if(test_surf%pants(p_idx)%is_left_half) then
+            call apply_left_half_transform(test_surf%charts(c1), z1, r1, t1_v, n_rt1, t_rt1)
+            call apply_left_half_transform(test_surf%charts(c2), z2, r2, t2_v, n_rt2, t_rt2)
+          end if
+        else
+          call eval_pants_slot(test_surf%pants(p1), s1_loc, s_val, z1, r1, t1_v, n_rt1, t_rt1)
+          if(test_surf%pants(p1)%is_left_half) call apply_left_half_transform(test_surf%charts(c1), z1, r1, t1_v, n_rt1, t_rt1)
+          s2_val = modulo(half * L_cuff - tau_c * L_cuff - s_val, L_cuff)
+          call eval_pants_slot(test_surf%pants(p2), s2_loc, s2_val, z2, r2, t2_v, n_rt2, t_rt2)
+          if(test_surf%pants(p2)%is_left_half) call apply_left_half_transform(test_surf%charts(c2), z2, r2, t2_v, n_rt2, t_rt2)
+        end if
+        test_surf%seams(seam_idx)%idx1(ib) = ch_pt_pos(c1)
+        test_surf%charts(c1)%zb(ch_pt_pos(c1)) = z1
+        test_surf%charts(c1)%rb(ch_pt_pos(c1)) = r1
+        test_surf%charts(c1)%tb(ch_pt_pos(c1)) = t1_v
+        test_surf%charts(c1)%normals_rt(ch_pt_pos(c1), :) = n_rt1
+        test_surf%charts(c1)%tangents_rt(ch_pt_pos(c1), :) = t_rt1
+        ch_pt_pos(c1) = ch_pt_pos(c1) + 1
+
+        test_surf%seams(seam_idx)%idx2(ib) = ch_pt_pos(c2)
+        test_surf%charts(c2)%zb(ch_pt_pos(c2)) = z2
+        test_surf%charts(c2)%rb(ch_pt_pos(c2)) = r2
+        test_surf%charts(c2)%tb(ch_pt_pos(c2)) = t2_v
+        test_surf%charts(c2)%normals_rt(ch_pt_pos(c2), :) = n_rt2
+        test_surf%charts(c2)%tangents_rt(ch_pt_pos(c2), :) = t_rt2
+        ch_pt_pos(c2) = ch_pt_pos(c2) + 1
+      end do
+      deallocate(s_arr, w_arr)
+    end do
+    deallocate(ch_pt_pos, seam_cuff_id)
+
+    do j = 1, K
+      nrc = test_surf%charts(j)%nr_col
+      nall = test_surf%charts(j)%nb_pts + nrc
+      allocate(r_all(nall), test_surf%charts(j)%rs_all(nall), test_surf%charts(j)%ix_all(nall))
+      r_all(1:test_surf%charts(j)%nb_pts) = test_surf%charts(j)%rb(1:test_surf%charts(j)%nb_pts)
+      r_all(test_surf%charts(j)%nb_pts + 1:nall) = test_surf%charts(j)%rp(1:nrc)
+      call sort(r_all, test_surf%charts(j)%rs_all, test_surf%charts(j)%ix_all)
+      allocate(theta_b(test_surf%charts(j)%nb_pts), test_surf%charts(j)%cos_b(test_surf%charts(j)%nb_pts, N), &
+               test_surf%charts(j)%sin_b(test_surf%charts(j)%nb_pts, N))
+      theta_b = twopi * test_surf%charts(j)%tb / test_surf%charts(j)%ell_ref
+      do m = 1, N
+        test_surf%charts(j)%cos_b(:, m) = roottwo * cos(real(m, wp) * theta_b)
+        test_surf%charts(j)%sin_b(:, m) = roottwo * sin(real(m, wp) * theta_b)
+      end do
+      deallocate(r_all, theta_b)
+    end do
+  end subroutine build_multi_test_grid
+
+  subroutine init_error_test_grid()
+    ! Build interleaved fine boundary test grid (2*nb1 + 1) once for the initialized surface.
+    !$omp critical(err_test_grid_init)
+    if(.not. test_grid_ready) then
+      if(is_legacy_mode) then
+        call build_legacy_test_grid()
+      else
+        call build_multi_test_grid()
+      end if
+      test_grid_ready = .true.
+    end if
+    !$omp end critical(err_test_grid_init)
+  end subroutine init_error_test_grid
+
+  subroutine eval_fine_residuals_legacy(lam, w_in, res_u, res_dn, res_dt)
+    ! Evaluate separated [u], [dn u], [dtan u] seam jump norms on interleaved fine grid (legacy mode).
+    use basis, only : rfun_both_sorted
+    real(WP), intent(in) :: lam
+    real(WP), dimension(:,:), intent(in) :: w_in
+    real(WP), dimension(:), intent(out) :: res_u, res_dn, res_dt
+
+    integer :: nb_2, nall_t, c0, c1, m, i, ib, ir, irr, il, ilr, nmodes, ierr_any, ierr_loc, j
+    real(WP) :: freq, rad_int, nrm0, nrm1, sw
+    real(WP), dimension(:), allocatable :: p0, dp0, p1, dp1, su, sdn, sdt
+    real(WP), dimension(:,:), allocatable :: f_b, dfr_b, dft_b, dfn_b, dftan_b
+    real(WP), dimension(:,:), allocatable :: fp0_buf, fp1_buf, u_w, dn_w, dt_w
+
+    if(.not. test_grid_ready) call init_error_test_grid()
+    nmodes = size(w_in, 2)
+    nb_2 = 2 * nb_t
+    nall_t = nb_2 + nr
+    c0 = N + 1
+    c1 = 3 * N + 2
+    ierr_any = 0
+
+    allocate(f_b(nb_2, n2), dfr_b(nb_2, n2), dft_b(nb_2, n2), dfn_b(nb_2, n2))
+    if(tans) allocate(dftan_b(nb_2, n2))
+    allocate(fp0_buf(nr, 0:N), fp1_buf(nr, 0:N))
+
+    do m = 0, N
+      allocate(p0(nall_t), dp0(nall_t), p1(nall_t), dp1(nall_t))
+      call rfun_both_sorted(m, ell1, lam, rs_all_t, ix_all_t, rtol, atol, p0, dp0, p1, dp1, ierr_loc)
+      if(ierr_loc /= 0) then
+        ierr_any = max(ierr_any, ierr_loc)
+      else
+        fp0_buf(:, m) = p0(nb_2 + 1:nall_t)
+        fp1_buf(:, m) = p1(nb_2 + 1:nall_t)
+        do i = 1, nb_2
+          if(is_neg_b_t(i)) then
+            p0(i) = -p0(i)
+            dp1(i) = -dp1(i)
+          end if
+        end do
+        if(m == 0) then
+          f_b(:, col_map(c0)) = p0(1:nb_2);   dfr_b(:, col_map(c0)) = dp0(1:nb_2); dft_b(:, col_map(c0)) = zero
+          f_b(:, col_map(c1)) = p1(1:nb_2);   dfr_b(:, col_map(c1)) = dp1(1:nb_2); dft_b(:, col_map(c1)) = zero
+        else
+          freq = twopi * real(m, wp) / ell1
+          f_b(:, col_map(c0+m))   = p0(1:nb_2) * cos_b_t(:, m)
+          dfr_b(:, col_map(c0+m)) = dp0(1:nb_2) * cos_b_t(:, m)
+          f_b(:, col_map(c0-m))   = p0(1:nb_2) * sin_b_t(:, m)
+          dfr_b(:, col_map(c0-m)) = dp0(1:nb_2) * sin_b_t(:, m)
+          dft_b(:, col_map(c0+m)) = -freq * f_b(:, col_map(c0-m))
+          dft_b(:, col_map(c0-m)) =  freq * f_b(:, col_map(c0+m))
+
+          f_b(:, col_map(c1+m))   = p1(1:nb_2) * cos_b_t(:, m)
+          dfr_b(:, col_map(c1+m)) = dp1(1:nb_2) * cos_b_t(:, m)
+          f_b(:, col_map(c1-m))   = p1(1:nb_2) * sin_b_t(:, m)
+          dfr_b(:, col_map(c1-m)) = dp1(1:nb_2) * sin_b_t(:, m)
+          dft_b(:, col_map(c1+m)) = -freq * f_b(:, col_map(c1-m))
+          dft_b(:, col_map(c1-m)) =  freq * f_b(:, col_map(c1+m))
+        end if
+      end if
+      deallocate(p0, dp0, p1, dp1)
+    end do
+    if(ierr_any /= 0) then
+      deallocate(f_b, dfr_b, dft_b, dfn_b, fp0_buf, fp1_buf)
+      if(allocated(dftan_b)) deallocate(dftan_b)
+      call fatal_error('Error in eval_fine_residuals_legacy: Radial ODE integration failed.')
+    end if
+
+    do ib = 1, nb_t
+      dfn_b(ib, :)        = dfr_b(ib, :)        * normals_r_t(ib, 1) + dft_b(ib, :)        * normals_r_t(ib, 2)
+      dfn_b(nb_t + ib, :) = dfr_b(nb_t + ib, :) * normals_l_t(ib, 1) + dft_b(nb_t + ib, :) * normals_l_t(ib, 2)
+      if(tans) then
+        dftan_b(ib, :)        = dfr_b(ib, :)        * tangents_r_t(ib, 1) + dft_b(ib, :)        * tangents_r_t(ib, 2)
+        dftan_b(nb_t + ib, :) = dfr_b(nb_t + ib, :) * tangents_l_t(ib, 1) + dft_b(nb_t + ib, :) * tangents_l_t(ib, 2)
+      end if
+    end do
+
+    do m = 0, N
+      rad_int = dot_product(wrp, fp0_buf(:, m)**2)
+      nrm0 = sqrt(two * ell1 * rad_int)
+      rad_int = dot_product(wrp, fp1_buf(:, m)**2)
+      nrm1 = sqrt(two * ell1 * rad_int)
+      if(m == 0) then
+        f_b(:, col_map(c0)) = f_b(:, col_map(c0)) / nrm0; dfn_b(:, col_map(c0)) = dfn_b(:, col_map(c0)) / nrm0
+        f_b(:, col_map(c1)) = f_b(:, col_map(c1)) / nrm1; dfn_b(:, col_map(c1)) = dfn_b(:, col_map(c1)) / nrm1
+        if(tans) then
+          dftan_b(:, col_map(c0)) = dftan_b(:, col_map(c0)) / nrm0
+          dftan_b(:, col_map(c1)) = dftan_b(:, col_map(c1)) / nrm1
+        end if
+      else
+        f_b(:, col_map(c0+m)) = f_b(:, col_map(c0+m)) / nrm0; dfn_b(:, col_map(c0+m)) = dfn_b(:, col_map(c0+m)) / nrm0
+        f_b(:, col_map(c0-m)) = f_b(:, col_map(c0-m)) / nrm0; dfn_b(:, col_map(c0-m)) = dfn_b(:, col_map(c0-m)) / nrm0
+        f_b(:, col_map(c1+m)) = f_b(:, col_map(c1+m)) / nrm1; dfn_b(:, col_map(c1+m)) = dfn_b(:, col_map(c1+m)) / nrm1
+        f_b(:, col_map(c1-m)) = f_b(:, col_map(c1-m)) / nrm1; dfn_b(:, col_map(c1-m)) = dfn_b(:, col_map(c1-m)) / nrm1
+        if(tans) then
+          dftan_b(:, col_map(c0+m)) = dftan_b(:, col_map(c0+m)) / nrm0
+          dftan_b(:, col_map(c0-m)) = dftan_b(:, col_map(c0-m)) / nrm0
+          dftan_b(:, col_map(c1+m)) = dftan_b(:, col_map(c1+m)) / nrm1
+          dftan_b(:, col_map(c1-m)) = dftan_b(:, col_map(c1-m)) / nrm1
+        end if
+      end if
+    end do
+    deallocate(dfr_b, dft_b, fp0_buf, fp1_buf)
+
+    allocate(u_w(nb_2, nmodes), dn_w(nb_2, nmodes), su(nmodes), sdn(nmodes), sdt(nmodes))
+    u_w = matmul(f_b, w_in)
+    dn_w = matmul(dfn_b, w_in)
+    if(tans) then
+      allocate(dt_w(nb_2, nmodes))
+      dt_w = matmul(dftan_b, w_in)
+    end if
+    su = zero; sdn = zero; sdt = zero
+
+    do ib = 1, nzbi_t
+      sw = sqrt_wi_t(ib)
+      ir = izbi_t(ib); irr = izbir_t(ib)
+      il = nb_t + ir;  ilr = nb_t + irr
+      su  = su  + ((u_w(ir, :) - u_w(irr, :)) * sw)**2 + ((u_w(il, :) - u_w(ilr, :)) * sw)**2
+      sdn = sdn + ((dn_w(ir, :) + dn_w(irr, :)) * sw)**2 + ((dn_w(il, :) + dn_w(ilr, :)) * sw)**2
+      if(tans) then
+        sdt = sdt + ((dt_w(ir, :) + dt_w(irr, :)) * sw)**2 + ((dt_w(il, :) + dt_w(ilr, :)) * sw)**2
+      end if
+    end do
+    do ib = 1, nzb2_t
+      sw = sqrt_w2_t(ib); ir = izb2_t(ib); il = nb_t + ir
+      su  = su  + ((u_w(ir, :) - u_w(il, :)) * sw)**2
+      sdn = sdn + ((dn_w(ir, :) + dn_w(il, :)) * sw)**2
+      if(tans) sdt = sdt + ((dt_w(ir, :) - dt_w(il, :)) * sw)**2
+    end do
+    do ib = 1, nzb3_t
+      sw = sqrt_w3_t(ib); ir = izb3_t(ib); il = nb_t + ir
+      su  = su  + ((u_w(ir, :) - u_w(il, :)) * sw)**2
+      sdn = sdn + ((dn_w(ir, :) + dn_w(il, :)) * sw)**2
+      if(tans) sdt = sdt + ((dt_w(ir, :) - dt_w(il, :)) * sw)**2
+    end do
+
+    do j = 1, nmodes
+      res_u(j) = sqrt(su(j))
+      res_dn(j) = sqrt(sdn(j))
+      res_dt(j) = sqrt(sdt(j))
+    end do
+
+    deallocate(f_b, dfn_b, u_w, dn_w, su, sdn, sdt)
+    if(tans) deallocate(dftan_b, dt_w)
+  end subroutine eval_fine_residuals_legacy
+
   subroutine deallocate_surface_t(s)
     ! Release all allocatable fields inside a surface_t instance.
     type(surface_t), intent(inout) :: s
@@ -2504,6 +3016,7 @@ subroutine tocomplex(x,y)
     end if
 
     is_legacy_mode = .false.
+    call deallocate_test_grids()
     call deallocate_surface_t(surf)
     call deallocate_multi_grid()
     call deallocate_legacy_arrays()
@@ -2576,6 +3089,7 @@ subroutine tocomplex(x,y)
 
       short_len = min(short_len, half * L_B, half * L_C, surf%pants(p_idx)%b)
     end do
+    surf%short_len = short_len
 
     k_idx = 0
     do cuff_id = 1, C
@@ -2841,10 +3355,9 @@ subroutine tocomplex(x,y)
 
         p_l = surf%charts(j)%pants_l
         LL_k = min(surf%pants(p_r)%L_abc(1), surf%pants(p_r)%L_abc(2), surf%pants(p_r)%L_abc(3), &
-                   surf%pants(p_r)%a, two * surf%pants(p_r)%b, surf%pants(p_r)%c, &
                    surf%pants(p_l)%L_abc(1), surf%pants(p_l)%L_abc(2), surf%pants(p_l)%L_abc(3), &
-                   surf%pants(p_l)%a, two * surf%pants(p_l)%b, surf%pants(p_l)%c, &
-                   asinh(surf%charts(j)%rc))
+                   surf%pants(p_r)%a + surf%pants(p_l)%a, surf%pants(p_r)%c + surf%pants(p_l)%c, &
+                   two * surf%pants(p_r)%b, two * surf%pants(p_l)%b, two * asinh(surf%charts(j)%rc))
       else
         nr_c = nr
         surf%charts(j)%nr_col = nr_c
@@ -2856,8 +3369,7 @@ subroutine tocomplex(x,y)
         surf%charts(j)%r_max = max(surf%charts(j)%rc, maxval(surf%charts(j)%rb))
 
         LL_k = min(surf%pants(p_r)%L_abc(1), surf%pants(p_r)%L_abc(2), surf%pants(p_r)%L_abc(3), &
-                   surf%pants(p_r)%a, two * surf%pants(p_r)%b, surf%pants(p_r)%c, &
-                   asinh(surf%charts(j)%rc))
+                   surf%pants(p_r)%a, surf%pants(p_r)%b, surf%pants(p_r)%c, asinh(surf%charts(j)%rc))
       end if
       surf%LL = min(surf%LL, LL_k)
 
@@ -2907,9 +3419,10 @@ subroutine tocomplex(x,y)
     end if
   end function use_sparse_svd
 
-  subroutine eval_multi_chart_basis(lam, need_dftan, ev)
+  subroutine eval_surface_basis(s_obj, lam, need_dftan, ev)
     ! Evaluate per-chart normalized radial/Fourier basis matrices and outward/tangential boundary derivatives.
     use basis, only : rfun_chart_modes
+    type(surface_t), intent(in) :: s_obj
     real(WP), intent(in) :: lam
     logical, intent(in) :: need_dftan
     type(eval_buf_t), dimension(:), allocatable, intent(out) :: ev
@@ -2920,14 +3433,14 @@ subroutine tocomplex(x,y)
     integer :: ierr_any, ierr_loc
     real(WP) :: freq
 
-    allocate(ev(surf%ncharts))
+    allocate(ev(s_obj%ncharts))
     ierr_any = 0
 
-    do k = 1, surf%ncharts
-      Nk = surf%charts(k)%N_k
-      n2k = surf%charts(k)%n2
-      nbp = surf%charts(k)%nb_pts
-      nrc = surf%charts(k)%nr_col
+    do k = 1, s_obj%ncharts
+      Nk = s_obj%charts(k)%N_k
+      n2k = s_obj%charts(k)%n2
+      nbp = s_obj%charts(k)%nb_pts
+      nrc = s_obj%charts(k)%nr_col
       nall = nbp + nrc
       c0 = Nk + 1
       c1_idx = 3 * Nk + 2
@@ -2939,9 +3452,9 @@ subroutine tocomplex(x,y)
 !$omp parallel do if(.not. omp_in_parallel()) default(shared) private(m,p1,dp1,p2,dp2,freq,ierr_loc) reduction(max:ierr_any) schedule(dynamic,1)
       do m = 0, Nk
         allocate(p1(nall), dp1(nall), p2(nall), dp2(nall))
-        call rfun_chart_modes(m, surf%charts(k)%ell_ref, lam, surf%charts(k)%r_min, &
-          surf%charts(k)%r_max, surf%charts(k)%rs_all, surf%charts(k)%ix_all, nbp, &
-          surf%charts(k)%wrp, rtol, atol, p1, dp1, p2, dp2, ierr_loc)
+        call rfun_chart_modes(m, s_obj%charts(k)%ell_ref, lam, s_obj%charts(k)%r_min, &
+          s_obj%charts(k)%r_max, s_obj%charts(k)%rs_all, s_obj%charts(k)%ix_all, nbp, &
+          s_obj%charts(k)%wrp, rtol, atol, p1, dp1, p2, dp2, ierr_loc)
         if(ierr_loc /= 0) then
           ierr_any = max(ierr_any, ierr_loc)
         else
@@ -2953,18 +3466,18 @@ subroutine tocomplex(x,y)
             dfr_b(:, c1_idx)     = dp2(1:nbp)
             dft_b(:, c1_idx)     = zero
           else
-            freq = twopi * real(m, wp) / surf%charts(k)%ell_ref
-            ev(k)%f_b(:, c0+m)   = p1(1:nbp) * surf%charts(k)%cos_b(:, m)
-            dfr_b(:, c0+m)       = dp1(1:nbp) * surf%charts(k)%cos_b(:, m)
-            ev(k)%f_b(:, c0-m)   = p1(1:nbp) * surf%charts(k)%sin_b(:, m)
-            dfr_b(:, c0-m)       = dp1(1:nbp) * surf%charts(k)%sin_b(:, m)
+            freq = twopi * real(m, wp) / s_obj%charts(k)%ell_ref
+            ev(k)%f_b(:, c0+m)   = p1(1:nbp) * s_obj%charts(k)%cos_b(:, m)
+            dfr_b(:, c0+m)       = dp1(1:nbp) * s_obj%charts(k)%cos_b(:, m)
+            ev(k)%f_b(:, c0-m)   = p1(1:nbp) * s_obj%charts(k)%sin_b(:, m)
+            dfr_b(:, c0-m)       = dp1(1:nbp) * s_obj%charts(k)%sin_b(:, m)
             dft_b(:, c0+m)       = -freq * ev(k)%f_b(:, c0-m)
             dft_b(:, c0-m)       =  freq * ev(k)%f_b(:, c0+m)
 
-            ev(k)%f_b(:, c1_idx+m) = p2(1:nbp) * surf%charts(k)%cos_b(:, m)
-            dfr_b(:, c1_idx+m)     = dp2(1:nbp) * surf%charts(k)%cos_b(:, m)
-            ev(k)%f_b(:, c1_idx-m) = p2(1:nbp) * surf%charts(k)%sin_b(:, m)
-            dfr_b(:, c1_idx-m)     = dp2(1:nbp) * surf%charts(k)%sin_b(:, m)
+            ev(k)%f_b(:, c1_idx+m) = p2(1:nbp) * s_obj%charts(k)%cos_b(:, m)
+            dfr_b(:, c1_idx+m)     = dp2(1:nbp) * s_obj%charts(k)%cos_b(:, m)
+            ev(k)%f_b(:, c1_idx-m) = p2(1:nbp) * s_obj%charts(k)%sin_b(:, m)
+            dfr_b(:, c1_idx-m)     = dp2(1:nbp) * s_obj%charts(k)%sin_b(:, m)
             dft_b(:, c1_idx+m)     = -freq * ev(k)%f_b(:, c1_idx-m)
             dft_b(:, c1_idx-m)     =  freq * ev(k)%f_b(:, c1_idx+m)
           end if
@@ -2976,20 +3489,20 @@ subroutine tocomplex(x,y)
       if(ierr_any /= 0) then
         deallocate(dfr_b, dft_b)
         call free_eval_buf(ev)
-        call fatal_error('Error in surface::eval_multi_chart_basis: Radial ODE integration failed.')
+        call fatal_error('Error in surface::eval_surface_basis: Radial ODE integration failed.')
       end if
 
       do ib = 1, nbp
-        ev(k)%dfn_b(ib, :) = dfr_b(ib, :) * surf%charts(k)%normals_rt(ib, 1) + &
-                             dft_b(ib, :) * surf%charts(k)%normals_rt(ib, 2)
+        ev(k)%dfn_b(ib, :) = dfr_b(ib, :) * s_obj%charts(k)%normals_rt(ib, 1) + &
+                             dft_b(ib, :) * s_obj%charts(k)%normals_rt(ib, 2)
         if(need_dftan) then
-          ev(k)%dftan_b(ib, :) = dfr_b(ib, :) * surf%charts(k)%tangents_rt(ib, 1) + &
-                                 dft_b(ib, :) * surf%charts(k)%tangents_rt(ib, 2)
+          ev(k)%dftan_b(ib, :) = dfr_b(ib, :) * s_obj%charts(k)%tangents_rt(ib, 1) + &
+                                 dft_b(ib, :) * s_obj%charts(k)%tangents_rt(ib, 2)
         end if
       end do
       deallocate(dfr_b, dft_b)
     end do
-  end subroutine eval_multi_chart_basis
+  end subroutine eval_surface_basis
 
   subroutine free_eval_buf(ev)
     ! Release temporary per-chart evaluation buffers.
@@ -3002,6 +3515,7 @@ subroutine tocomplex(x,y)
         if(allocated(ev(k)%dftan_b)) deallocate(ev(k)%dftan_b)
         if(allocated(ev(k)%u_w)) deallocate(ev(k)%u_w)
         if(allocated(ev(k)%dn_w)) deallocate(ev(k)%dn_w)
+        if(allocated(ev(k)%dt_w)) deallocate(ev(k)%dt_w)
       end do
       deallocate(ev)
     end if
@@ -3055,7 +3569,7 @@ subroutine tocomplex(x,y)
     integer :: s, ar, stride, i1, i2, c_a, c_b, isig, pos, tot_pts
     real(WP) :: sw
 
-    call eval_multi_chart_basis(lam, (tans .and. present(A_loc)), ev)
+    call eval_surface_basis(surf, lam, (tans .and. present(A_loc)), ev)
 
     if(present(A_loc)) then
       A_loc = zero
@@ -3170,7 +3684,7 @@ subroutine tocomplex(x,y)
     real(WP) :: sw, shift_vals(3)
 
     shift_vals = [1.0e-3_wp, 1.0e-2_wp, 1.0e-1_wp]
-    call eval_multi_chart_basis(lam, tans, ev)
+    call eval_surface_basis(surf, lam, tans, ev)
 
     stride = merge(3, 2, tans)
     allocate(seams_blk(surf%nseams), charts_rb(surf%ncharts))
@@ -3572,43 +4086,107 @@ subroutine tocomplex(x,y)
     deallocate(A_loc, RB_loc, sigs)
   end subroutine getrelsingval_multi
 
-  subroutine solve_multi_modes(lam, nsig_in, s_out, w_out, A_out, err_out)
-    ! Solve smallest nsig_in singular values and right-singular coefficient vectors on multi-chart surface.
-    use linalg, only : subspace_svd_rb, rlinsolve, norm
+  subroutine multi_jump_norms(r_vec, res_u, res_dn, res_dt)
+    ! Partition a multi-chart seam residual vector into [u], [dn u], and [dtan u] Euclidean norms.
+    use linalg, only : norm
+    real(WP), dimension(:), intent(in) :: r_vec
+    real(WP), intent(out) :: res_u, res_dn, res_dt
+    integer :: stride, ntot
+
+    ntot = size(r_vec)
+    stride = merge(3, 2, tans)
+    res_u = norm(r_vec(1:ntot:stride))
+    res_dn = norm(r_vec(2:ntot:stride))
+    if(tans) then
+      res_dt = norm(r_vec(3:ntot:stride))
+    else
+      res_dt = zero
+    end if
+  end subroutine multi_jump_norms
+
+  subroutine eval_fine_residuals_multi(lam, w_in, res_u, res_dn, res_dt)
+    ! Evaluate separated [u], [dn u], [dtan u] seam jump norms on interleaved fine grid (multi-chart mode).
+    real(WP), intent(in) :: lam
+    real(WP), dimension(:,:), intent(in) :: w_in
+    real(WP), dimension(:), intent(out) :: res_u, res_dn, res_dt
+
+    type(eval_buf_t), dimension(:), allocatable :: ev
+    real(WP), dimension(:), allocatable :: su, sdn, sdt
+    integer :: k, s, ib, c_a, c_b, i1, i2, cs, ce, nmodes, j
+    real(WP) :: sw
+
+    if(.not. test_grid_ready) call init_error_test_grid()
+    nmodes = size(w_in, 2)
+    call eval_surface_basis(test_surf, lam, tans, ev)
+
+    do k = 1, test_surf%ncharts
+      cs = test_surf%charts(k)%col_start
+      ce = test_surf%charts(k)%col_end
+      allocate(ev(k)%u_w(test_surf%charts(k)%nb_pts, nmodes), &
+               ev(k)%dn_w(test_surf%charts(k)%nb_pts, nmodes))
+      ev(k)%u_w  = matmul(ev(k)%f_b, w_in(cs:ce, 1:nmodes))
+      ev(k)%dn_w = matmul(ev(k)%dfn_b, w_in(cs:ce, 1:nmodes))
+      if(tans) then
+        allocate(ev(k)%dt_w(test_surf%charts(k)%nb_pts, nmodes))
+        ev(k)%dt_w = matmul(ev(k)%dftan_b, w_in(cs:ce, 1:nmodes))
+      end if
+    end do
+
+    allocate(su(nmodes), sdn(nmodes), sdt(nmodes))
+    su = zero; sdn = zero; sdt = zero
+    do s = 1, test_surf%nseams
+      c_a = test_surf%seams(s)%chart1
+      c_b = test_surf%seams(s)%chart2
+      do ib = 1, test_surf%seams(s)%npts
+        i1 = test_surf%seams(s)%idx1(ib)
+        i2 = test_surf%seams(s)%idx2(ib)
+        sw = test_surf%seams(s)%sqrt_w(ib)
+        su  = su  + ((ev(c_a)%u_w(i1, :)  - ev(c_b)%u_w(i2, :))  * sw)**2
+        sdn = sdn + ((ev(c_a)%dn_w(i1, :) + ev(c_b)%dn_w(i2, :)) * sw)**2
+        if(tans) then
+          sdt = sdt + ((ev(c_a)%dt_w(i1, :) + ev(c_b)%dt_w(i2, :)) * sw)**2
+        end if
+      end do
+    end do
+
+    do j = 1, nmodes
+      res_u(j) = sqrt(su(j))
+      res_dn(j) = sqrt(sdn(j))
+      res_dt(j) = sqrt(sdt(j))
+    end do
+
+    deallocate(su, sdn, sdt)
+    call free_eval_buf(ev)
+  end subroutine eval_fine_residuals_multi
+
+  subroutine solve_multi_modes(lam, nsig_in, s_out, w_out, A_out, Aw_out)
+    ! Solve smallest nsig_in singular values, right-singular coefficient vectors, and optional seam residuals Aw_out.
+    use linalg, only : subspace_svd_rb, rlinsolve
     real(WP), intent(in) :: lam
     integer, intent(in) :: nsig_in
     real(WP), dimension(:), intent(out) :: s_out
     real(WP), dimension(:,:), intent(out) :: w_out
-    real(WP), dimension(:,:), intent(out), optional :: A_out
-    real(WP), dimension(:), intent(out), optional :: err_out
+    real(WP), dimension(:,:), intent(out), optional :: A_out, Aw_out
 
-    real(WP), dimension(:,:), allocatable :: A_loc, RB_loc, v_loc, R_loc, v_tilde, Aw_sp
+    real(WP), dimension(:,:), allocatable :: A_loc, RB_loc, v_loc, R_loc, v_tilde
     type(seam_block_t), dimension(:), allocatable :: seams_blk
     type(chart_rb_t), dimension(:), allocatable :: charts_rb
-    real(WP) :: c_err
     integer :: j
     logical :: converged
 
-    if(present(err_out)) then
-      c_err = 5.0_wp * (33.0_wp / (surf%LL**2) + 6.0_wp / surf%LL + one)
-    end if
-
     if(use_sparse_svd() .and. .not. present(A_out)) then
       call assemble_multi_sparse(lam, seams_blk, charts_rb)
-      if(present(err_out)) then
-        allocate(v_tilde(surf%n2, nsig_in), Aw_sp(surf%n1, nsig_in))
+      if(present(Aw_out)) then
+        allocate(v_tilde(surf%n2, nsig_in))
         call solve_multi_modes_sparse(seams_blk, charts_rb, nsig_in, s_out(1:nsig_in), converged, &
           w_out=w_out(1:surf%n2, 1:nsig_in), x_out=v_tilde)
         if(converged) then
-          call apply_Atilde(seams_blk, charts_rb, v_tilde, Aw_sp)
+          call apply_Atilde(seams_blk, charts_rb, v_tilde, Aw_out(1:surf%n1, 1:nsig_in))
           call free_sparse_data(seams_blk, charts_rb)
-          do j = 1, nsig_in
-            err_out(j) = c_err * norm(Aw_sp(:, j)) / norm(w_out(1:surf%n2, j))
-          end do
-          deallocate(v_tilde, Aw_sp)
+          deallocate(v_tilde)
           return
         end if
-        deallocate(v_tilde, Aw_sp)
+        deallocate(v_tilde)
       else
         call solve_multi_modes_sparse(seams_blk, charts_rb, nsig_in, s_out(1:nsig_in), converged, &
           w_out=w_out(1:surf%n2, 1:nsig_in))
@@ -3628,37 +4206,52 @@ subroutine tocomplex(x,y)
     do j = 1, nsig_in
       call rlinsolve(R_loc, v_loc(:, j), w_out(1:surf%n2, j))
     end do
-    if(present(err_out)) then
-      do j = 1, nsig_in
-        err_out(j) = c_err * norm(matmul(A_loc, w_out(1:surf%n2, j))) / norm(w_out(1:surf%n2, j))
-      end do
+    if(present(Aw_out)) then
+      Aw_out(1:surf%n1, 1:nsig_in) = matmul(A_loc, w_out(1:surf%n2, 1:nsig_in))
     end if
     if(present(A_out)) A_out = A_loc
     deallocate(A_loc, RB_loc, v_loc, R_loc)
   end subroutine solve_multi_modes
 
-  subroutine compute_orthonormal_modes_multi(lam, sig0_in, nsig_in, isig_out, w_out, caller_name, err_out)
-    ! Shared Green's formula L^2(Sigma) normalization and degenerate-subspace orthonormalization.
-    use linalg, only : rsvddcmp
+  subroutine compute_orthonormal_modes_multi(lam, sig0_in, nsig_in, isig_out, w_out, caller_name, err_out, cert_out)
+    ! Shared central-difference Green's formula L^2(Sigma) normalization, orthonormalization,
+    ! and optional interleaved fine-grid error certification.
+    use linalg, only : rsvddcmp, norm
     real(WP), intent(in) :: lam, sig0_in
     integer, intent(in) :: nsig_in
     integer, intent(out) :: isig_out
     real(WP), dimension(:,:), intent(out) :: w_out
     character(len=*), intent(in) :: caller_name
     real(WP), dimension(:), intent(out), optional :: err_out
+    type(err_cert_t), intent(out), optional :: cert_out
 
-    real(WP), dimension(:), allocatable :: s, esigs
-    real(WP), dimension(:,:), allocatable :: sw1_u, sw1_dn, sw2_u, sw2_dn, minner, esv, tildew
-    real(WP) :: deltalam, symplform, normconst
-    integer :: j, i, ns
+    real(WP), dimension(:), allocatable :: s, esigs, collar_nrms, ru_c, rdn_c, rdt_c, ru_f, rdn_f, rdt_f
+    real(WP), dimension(:,:), allocatable :: sw1_u, sw1_dn, sw2_u, sw2_dn, swm_u, swm_dn
+    real(WP), dimension(:,:), allocatable :: minner, esv, tildew, Aw_colloc, tilde_Aw, w_nonmode_1
+    real(WP) :: deltalam, symplform, normconst, gram_min_val, c_err
+    integer :: j, i, ns, nf_test
+    logical :: need_cert
 
     ns = min(surf%n1, surf%n2)
     if(nsig_in < 1 .or. nsig_in > ns) then
       call fatal_error('Error in ' // trim(caller_name) // ': nsig out of valid range.')
     end if
+    need_cert = present(err_out) .or. present(cert_out)
+    if(present(err_out)) then
+      if(size(err_out) < nsig_in) call fatal_error('Error in ' // trim(caller_name) // ': err_out too small.')
+    end if
 
     allocate(s(nsig_in))
-    call solve_multi_modes(lam, nsig_in, s, w_out, err_out=err_out)
+    if(need_cert) then
+      allocate(Aw_colloc(surf%n1, nsig_in), collar_nrms(nsig_in))
+      call solve_multi_modes(lam, nsig_in, s, w_out, Aw_out=Aw_colloc)
+      do j = 1, nsig_in
+        collar_nrms(j) = norm(w_out(1:surf%n2, j))
+      end do
+    else
+      call solve_multi_modes(lam, nsig_in, s, w_out)
+    end if
+
     isig_out = 0
     do j = 1, nsig_in
       if(s(j) < sig0_in) isig_out = isig_out + 1
@@ -3667,73 +4260,114 @@ subroutine tocomplex(x,y)
       write(error_unit, '(A,A,A,G14.6,A,G14.6,A)') &
         'Warning in ', trim(caller_name), ': No singular value below sig0 at lam = ', &
         lam, ' (s(1) = ', s(1), ').'
-      deallocate(s)
-      return
     end if
 
-    deltalam = 1000.0_wp * max(one, abs(lam)) * sqrt(eps)
-    allocate(sw1_u(surf%sympldim, isig_out), sw1_dn(surf%sympldim, isig_out), &
-             sw2_u(surf%sympldim, isig_out), sw2_dn(surf%sympldim, isig_out))
-    call assemble_multi_chart(lam, w_in=w_out(:, 1:isig_out), sw_u=sw1_u, sw_dn=sw1_dn)
-    call assemble_multi_chart(lam + deltalam, w_in=w_out(:, 1:isig_out), sw_u=sw2_u, sw_dn=sw2_dn)
-    sw2_u = (sw2_u - sw1_u) / deltalam
-    sw2_dn = (sw2_dn - sw1_dn) / deltalam
-
-    do j = 1, isig_out
-      symplform = -dot_product(sw1_u(:, j), sw2_dn(:, j)) + dot_product(sw1_dn(:, j), sw2_u(:, j))
-      if(abs(symplform) <= beta / eps) then
-        deallocate(s, sw1_u, sw1_dn, sw2_u, sw2_dn)
-        call fatal_error('Error in ' // trim(caller_name) // ': Symplectic norm is zero.')
+    gram_min_val = zero
+    if(isig_out >= 1) then
+      deltalam = max(1.0e-5_wp, rtol**(one / 3.0_wp)) * max(one, abs(lam))
+      allocate(sw1_u(surf%sympldim, isig_out), sw1_dn(surf%sympldim, isig_out), &
+               sw2_u(surf%sympldim, isig_out), sw2_dn(surf%sympldim, isig_out))
+      call assemble_multi_chart(lam, w_in=w_out(:, 1:isig_out), sw_u=sw1_u, sw_dn=sw1_dn)
+      call assemble_multi_chart(lam + deltalam, w_in=w_out(:, 1:isig_out), sw_u=sw2_u, sw_dn=sw2_dn)
+      if(lam > deltalam) then
+        allocate(swm_u(surf%sympldim, isig_out), swm_dn(surf%sympldim, isig_out))
+        call assemble_multi_chart(lam - deltalam, w_in=w_out(:, 1:isig_out), sw_u=swm_u, sw_dn=swm_dn)
+        sw2_u = (sw2_u - swm_u) / (two * deltalam)
+        sw2_dn = (sw2_dn - swm_dn) / (two * deltalam)
+        deallocate(swm_u, swm_dn)
+      else
+        sw2_u = (sw2_u - sw1_u) / deltalam
+        sw2_dn = (sw2_dn - sw1_dn) / deltalam
       end if
-      normconst = sqrt(abs(symplform))
-      w_out(:, j) = w_out(:, j) / normconst
-      if(isig_out > 1) then
-        sw1_u(:, j) = sw1_u(:, j) / normconst
-        sw1_dn(:, j) = sw1_dn(:, j) / normconst
-        sw2_u(:, j) = sw2_u(:, j) / normconst
-        sw2_dn(:, j) = sw2_dn(:, j) / normconst
-      end if
-    end do
 
-    if(isig_out > 1) then
-      allocate(minner(isig_out, isig_out), esv(isig_out, isig_out), esigs(isig_out), tildew(surf%n2, isig_out))
-      do i = 1, isig_out
-        minner(i, i) = one
-        do j = i + 1, isig_out
-          symplform = -dot_product(sw1_u(:, i), sw2_dn(:, j)) + dot_product(sw1_dn(:, i), sw2_u(:, j))
-          minner(i, j) = symplform
-          minner(j, i) = symplform
-        end do
-      end do
-      call rsvddcmp(minner, esigs, esv)
-      do i = 1, isig_out
-        tildew(:, i) = zero
-        do j = 1, isig_out
-          tildew(:, i) = tildew(:, i) + esv(j, i) * w_out(:, j)
-        end do
-        if(esigs(i) <= zero) then
-          deallocate(s, sw1_u, sw1_dn, sw2_u, sw2_dn, minner, esv, esigs, tildew)
-          call fatal_error('Error in ' // trim(caller_name) // ': Non-positive overlap singular value.')
+      do j = 1, isig_out
+        symplform = -dot_product(sw1_u(:, j), sw2_dn(:, j)) + dot_product(sw1_dn(:, j), sw2_u(:, j))
+        if(abs(symplform) <= beta / eps) then
+          deallocate(s, sw1_u, sw1_dn, sw2_u, sw2_dn)
+          if(need_cert) deallocate(Aw_colloc, collar_nrms)
+          call fatal_error('Error in ' // trim(caller_name) // ': Symplectic norm is zero.')
         end if
-        w_out(:, i) = tildew(:, i) / sqrt(esigs(i))
+        normconst = sqrt(abs(symplform))
+        w_out(:, j) = w_out(:, j) / normconst
+        if(need_cert) Aw_colloc(:, j) = Aw_colloc(:, j) / normconst
+        if(isig_out > 1) then
+          sw1_u(:, j) = sw1_u(:, j) / normconst
+          sw1_dn(:, j) = sw1_dn(:, j) / normconst
+          sw2_u(:, j) = sw2_u(:, j) / normconst
+          sw2_dn(:, j) = sw2_dn(:, j) / normconst
+        end if
       end do
-      deallocate(minner, esv, esigs, tildew)
+
+      if(isig_out > 1) then
+        allocate(minner(isig_out, isig_out), esv(isig_out, isig_out), esigs(isig_out), tildew(surf%n2, isig_out))
+        if(need_cert) allocate(tilde_Aw(surf%n1, isig_out))
+        do i = 1, isig_out
+          minner(i, i) = one
+          do j = i + 1, isig_out
+            symplform = -dot_product(sw1_u(:, i), sw2_dn(:, j)) + dot_product(sw1_dn(:, i), sw2_u(:, j))
+            minner(i, j) = symplform
+            minner(j, i) = symplform
+          end do
+        end do
+        call rsvddcmp(minner, esigs, esv)
+        gram_min_val = minval(esigs(1:isig_out))
+        tildew = matmul(w_out(:, 1:isig_out), esv)
+        if(need_cert) tilde_Aw = matmul(Aw_colloc(:, 1:isig_out), esv)
+        do i = 1, isig_out
+          if(esigs(i) <= zero) then
+            if(need_cert) deallocate(Aw_colloc, collar_nrms, tilde_Aw)
+            deallocate(s, sw1_u, sw1_dn, sw2_u, sw2_dn, minner, esv, esigs, tildew)
+            call fatal_error('Error in ' // trim(caller_name) // ': Non-positive overlap singular value.')
+          end if
+          w_out(:, i) = tildew(:, i) / sqrt(esigs(i))
+          if(need_cert) Aw_colloc(:, i) = tilde_Aw(:, i) / sqrt(esigs(i))
+        end do
+        if(need_cert) deallocate(tilde_Aw)
+        deallocate(minner, esv, esigs, tildew)
+      else
+        gram_min_val = one
+      end if
+      deallocate(sw1_u, sw1_dn, sw2_u, sw2_dn)
     end if
 
-    deallocate(s, sw1_u, sw1_dn, sw2_u, sw2_dn)
+    if(need_cert) then
+      nf_test = max(1, isig_out)
+      allocate(ru_c(nsig_in), rdn_c(nsig_in), rdt_c(nsig_in), &
+               ru_f(nf_test), rdn_f(nf_test), rdt_f(nf_test))
+      do j = 1, nsig_in
+        call multi_jump_norms(Aw_colloc(:, j), ru_c(j), rdn_c(j), rdt_c(j))
+      end do
+      if(isig_out >= 1) then
+        call eval_fine_residuals_multi(lam, w_out(:, 1:isig_out), ru_f, rdn_f, rdt_f)
+      else
+        allocate(w_nonmode_1(surf%n2, 1))
+        w_nonmode_1(:, 1) = w_out(:, 1)
+        call eval_fine_residuals_multi(lam, w_nonmode_1, ru_f, rdn_f, rdt_f)
+        deallocate(w_nonmode_1)
+      end if
+      c_err = error_bound_const(surf%LL)
+      call finalize_cert_diagnostics(isig_out, nsig_in, s, gram_min_val, c_err, &
+        w_out(:, 1:max(1, isig_out)), ru_c, rdn_c, rdt_c, ru_f, rdn_f, rdt_f, &
+        collar_nrms, err_out=err_out, cert_out=cert_out)
+      deallocate(ru_c, rdn_c, rdt_c, ru_f, rdn_f, rdt_f, Aw_colloc, collar_nrms)
+    end if
+
+    deallocate(s)
   end subroutine compute_orthonormal_modes_multi
 
-  subroutine writeevec_multi(lam, sig0_in, nsig_in, nouf, err_out)
+  subroutine writeevec_multi(lam, sig0_in, nsig_in, nouf, err_out, cert_out)
     ! Write L^2-orthonormal multi-chart eigenfunction coefficients to file channel nouf.
     real(WP), intent(in) :: lam, sig0_in
     integer, intent(in) :: nsig_in, nouf
     real(WP), dimension(:), intent(out), optional :: err_out
+    type(err_cert_t), intent(out), optional :: cert_out
     real(WP), dimension(:,:), allocatable :: w
     character(len=12) :: muoto
     integer :: isig, k, j, Nk, c0, c1_idx, im, m_val, parity
 
     allocate(w(surf%n2, nsig_in))
-    call compute_orthonormal_modes_multi(lam, sig0_in, nsig_in, isig, w, 'writeevec_multi', err_out=err_out)
+    call compute_orthonormal_modes_multi(lam, sig0_in, nsig_in, isig, w, &
+      'writeevec_multi', err_out=err_out, cert_out=cert_out)
 
     inquire(nouf, form=muoto)
     if(muoto == 'FORMATTED') then
@@ -3765,24 +4399,25 @@ subroutine tocomplex(x,y)
     deallocate(w)
   end subroutine writeevec_multi
 
-  subroutine compute_error_multi(lam, nsig_in, err_out)
-    ! Compute a posteriori eigenvalue error bounds on multi-chart surface.
-    real(WP), intent(in) :: lam
+  subroutine compute_error_multi(lam, nsig_in, err_out, sig0_in, cert_out)
+    ! Compute certified a posteriori eigenvalue error bounds on multi-chart surface.
+    real(WP), intent(in) :: lam, sig0_in
     integer, intent(in) :: nsig_in
     real(WP), dimension(:), intent(out) :: err_out
+    type(err_cert_t), intent(out), optional :: cert_out
 
     real(WP), dimension(:,:), allocatable :: w
-    real(WP), dimension(:), allocatable :: s
-    integer :: ns
+    integer :: ns, isig
 
     ns = min(surf%n1, surf%n2)
     if(nsig_in < 1 .or. nsig_in > ns .or. size(err_out) < nsig_in) then
       call fatal_error('Error in compute_error_multi: nsig out of valid range.')
     end if
 
-    allocate(w(surf%n2, nsig_in), s(nsig_in))
-    call solve_multi_modes(lam, nsig_in, s, w, err_out=err_out(1:nsig_in))
-    deallocate(w, s)
+    allocate(w(surf%n2, nsig_in))
+    call compute_orthonormal_modes_multi(lam, sig0_in, nsig_in, isig, w, &
+      'compute_error_multi', err_out=err_out(1:nsig_in), cert_out=cert_out)
+    deallocate(w)
   end subroutine compute_error_multi
 
   subroutine scan_pants_grid_half(pg, dl_in, x_offset, is_left, delta, fill, ng_pos, nin_pos, grid)

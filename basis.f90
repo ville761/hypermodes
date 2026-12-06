@@ -579,7 +579,7 @@ module basis
 
 
   subroutine rfun_interval_taylor(m,ell,lam,r_start,r_end,y_init,yp_init,rs_asc,ix_map, &
-      rtol,atol,p_out,dp_out,ierr,skip_start)
+      rtol,atol,p_out,dp_out,ierr,skip_start,scale_steps)
     ! Integrate the radial basis ODE for a single initial condition (y_init, yp_init)
     ! from r_start to r_end (supporting both forward and backward integration) over
     ! ascending points rs_asc(:), storing values at ix_map(:). Rescales running state
@@ -591,10 +591,11 @@ module basis
     real(WP), dimension(:), intent(inout) :: p_out,dp_out
     integer, intent(out) :: ierr
     logical, intent(in) :: skip_start
+    integer, intent(out), optional :: scale_steps
 
     integer, parameter :: P = merge(36, 24, prec > 20)
     integer, parameter :: max_steps = 100000
-    integer :: nr,k,n,ip,nstep,dir,n_written,j
+    integer :: nr,k,n,ip,nstep,dir,n_written,j,n_scale
     integer :: written(size(rs_asc))
     real(WP) :: mu,mu2,rcur,h,habs,hmax,wr,tol,abs_floor,tol_r,mag
     real(WP) :: y,yp,ny,nyp,A,B,c0,c1,c2,c3,c4,d0,d1,d2,d3,e0,e1,e2,inv_c0
@@ -603,6 +604,8 @@ module basis
     logical :: is_last
 
     ierr = 0
+    n_scale = 0
+    if(present(scale_steps)) scale_steps = 0
     nr = size(rs_asc)
     if(nr == 0) return
 
@@ -666,6 +669,7 @@ module basis
       if(mag > 1.0e60_wp) then
         y = y * 1.0e-50_wp
         yp = yp * 1.0e-50_wp
+        n_scale = n_scale - 1
         do j = 1, n_written
           p_out(written(j)) = p_out(written(j)) * 1.0e-50_wp
           dp_out(written(j)) = dp_out(written(j)) * 1.0e-50_wp
@@ -673,6 +677,7 @@ module basis
       else if(mag > zero .and. mag < 1.0e-60_wp) then
         y = y * 1.0e50_wp
         yp = yp * 1.0e50_wp
+        n_scale = n_scale + 1
         do j = 1, n_written
           p_out(written(j)) = p_out(written(j)) * 1.0e50_wp
           dp_out(written(j)) = dp_out(written(j)) * 1.0e50_wp
@@ -807,6 +812,7 @@ module basis
       yp = nyp
     end do
 
+    if(present(scale_steps)) scale_steps = n_scale
     return
   end subroutine rfun_interval_taylor
 
@@ -825,8 +831,8 @@ module basis
     real(WP), dimension(:), intent(out) :: p1,dp1,p2,dp2
     integer, intent(out), optional :: ierr
 
-    integer :: nall,nr_col,c_s,c_e,loc_err
-    real(WP) :: mu,span_rho,k1,k2,norm1_init,g11
+    integer :: nall,nr_col,c_s,c_e,loc_err,s1_m,s1_e,s2_m,s2_e
+    real(WP) :: mu,span_rho,k1,k2,norm1_init,g11,r_lo,r_hi,tol_r
     logical :: use_directional
 
     if(present(ierr)) ierr = 0
@@ -846,6 +852,9 @@ module basis
     mu = twopi * real(m, wp) / ell
     span_rho = asinh(r_max) - asinh(r_min)
     use_directional = (mu * span_rho > 2.5_wp .and. mu * mu > lam)
+    r_lo = min(r_min, rs_asc(1))
+    r_hi = max(r_max, rs_asc(nall))
+    tol_r = 100.0_wp * eps * max(one, abs(r_lo), abs(r_hi))
     c_s = n_eval + 1
     c_e = nall
 
@@ -853,11 +862,25 @@ module basis
     if(use_directional) then
       k1 = sqrt(max(one, abs(mu * mu / (one + r_min * r_min) - lam))) / sqrt(one + r_min * r_min)
       k2 = sqrt(max(one, abs(mu * mu / (one + r_max * r_max) - lam))) / sqrt(one + r_max * r_max)
-      call rfun_interval_taylor(m, ell, lam, r_min, r_max, one,  k1, rs_asc, ix_map, &
-        rtol, atol, p1, dp1, loc_err, .false.)
+      call rfun_interval_taylor(m, ell, lam, r_min, r_hi, one,  k1, rs_asc, ix_map, &
+        rtol, atol, p1, dp1, loc_err, .false., s1_m)
+      if(loc_err == 0 .and. r_lo < r_min - tol_r) then
+        call rfun_interval_taylor(m, ell, lam, r_min, r_lo, one,  k1, rs_asc, ix_map, &
+          rtol, atol, p1, dp1, loc_err, .true., s1_e)
+        if(loc_err == 0 .and. s1_m /= s1_e) then
+          call align_branch_scale(r_min - tol_r, .true., s1_m - s1_e, p1, dp1)
+        end if
+      end if
       if(loc_err == 0) then
-        call rfun_interval_taylor(m, ell, lam, r_max, r_min, one, -k2, rs_asc, ix_map, &
-          rtol, atol, p2, dp2, loc_err, .false.)
+        call rfun_interval_taylor(m, ell, lam, r_max, r_lo, one, -k2, rs_asc, ix_map, &
+          rtol, atol, p2, dp2, loc_err, .false., s2_m)
+      end if
+      if(loc_err == 0 .and. r_hi > r_max + tol_r) then
+        call rfun_interval_taylor(m, ell, lam, r_max, r_hi, one, -k2, rs_asc, ix_map, &
+          rtol, atol, p2, dp2, loc_err, .true., s2_e)
+        if(loc_err == 0 .and. s2_m /= s2_e) then
+          call align_branch_scale(r_max + tol_r, .false., s2_m - s2_e, p2, dp2)
+        end if
       end if
     else
       call integrate_midpoint(loc_err)
@@ -901,23 +924,46 @@ module basis
 
   contains
 
+    subroutine align_branch_scale(r_cut, below, dshift, p_vec, dp_vec)
+      real(WP), intent(in) :: r_cut
+      logical, intent(in) :: below
+      integer, intent(in) :: dshift
+      real(WP), dimension(:), intent(inout) :: p_vec, dp_vec
+      real(WP) :: fac
+      integer :: ip, s_abs, is
+      if(dshift == 0) return
+      fac = merge(1.0e50_wp, 1.0e-50_wp, dshift > 0)
+      s_abs = abs(dshift)
+      do ip = 1, nall
+        if((below .and. rs_asc(ip) < r_cut) .or. (.not. below .and. rs_asc(ip) > r_cut)) then
+          do is = 1, s_abs
+            p_vec(ix_map(ip)) = p_vec(ix_map(ip)) * fac
+            dp_vec(ix_map(ip)) = dp_vec(ix_map(ip)) * fac
+          end do
+        end if
+      end do
+    end subroutine align_branch_scale
+
     subroutine integrate_midpoint(err_code)
       integer, intent(out) :: err_code
-      real(WP) :: r_mid
+      real(WP) :: r_mid, tol_m
       r_mid = merge(zero, half * (r_min + r_max), r_min <= zero .and. r_max >= zero)
-      call rfun_interval_taylor(m, ell, lam, r_mid, r_max, zero, one, rs_asc, ix_map, &
-        rtol, atol, p1, dp1, err_code, .false.)
-      if(err_code == 0 .and. r_min < r_mid) then
-        call rfun_interval_taylor(m, ell, lam, r_mid, r_min, zero, one, rs_asc, ix_map, &
-          rtol, atol, p1, dp1, err_code, .true.)
+      tol_m = 100.0_wp * eps * max(one, abs(r_lo), abs(r_hi))
+      call rfun_interval_taylor(m, ell, lam, r_mid, r_hi, zero, one, rs_asc, ix_map, &
+        rtol, atol, p1, dp1, err_code, .false., s1_m)
+      if(err_code == 0 .and. r_lo < r_mid) then
+        call rfun_interval_taylor(m, ell, lam, r_mid, r_lo, zero, one, rs_asc, ix_map, &
+          rtol, atol, p1, dp1, err_code, .true., s1_e)
+        if(err_code == 0 .and. s1_m /= s1_e) call align_branch_scale(r_mid - tol_m, .true., s1_m - s1_e, p1, dp1)
       end if
       if(err_code == 0) then
-        call rfun_interval_taylor(m, ell, lam, r_mid, r_max, one, zero, rs_asc, ix_map, &
-          rtol, atol, p2, dp2, err_code, .false.)
+        call rfun_interval_taylor(m, ell, lam, r_mid, r_hi, one, zero, rs_asc, ix_map, &
+          rtol, atol, p2, dp2, err_code, .false., s2_m)
       end if
-      if(err_code == 0 .and. r_min < r_mid) then
-        call rfun_interval_taylor(m, ell, lam, r_mid, r_min, one, zero, rs_asc, ix_map, &
-          rtol, atol, p2, dp2, err_code, .true.)
+      if(err_code == 0 .and. r_lo < r_mid) then
+        call rfun_interval_taylor(m, ell, lam, r_mid, r_lo, one, zero, rs_asc, ix_map, &
+          rtol, atol, p2, dp2, err_code, .true., s2_e)
+        if(err_code == 0 .and. s2_m /= s2_e) call align_branch_scale(r_mid - tol_m, .true., s2_m - s2_e, p2, dp2)
       end if
     end subroutine integrate_midpoint
 

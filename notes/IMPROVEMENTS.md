@@ -26,21 +26,19 @@ This document records recommended improvements to `hypermodes` for robustness of
 
 ---
 
-## Priority 2 — Core Error-Estimate Upgrade
+## Priority 2 — Core Error-Estimate Upgrade *(Implemented)*
 
-1. **Validate boundary residuals on an independent (interleaved) test grid**
-   - `compute_error` / `solve_multi_modes` currently evaluates $\|A w_j\|_2$ on the exact same `nb1` boundary collocation nodes used to fit $w_j$. If `nb1` is too small relative to `N`, collocation residuals can appear artificially small while seam jumps oscillate between nodes.
-   - **Action:** Once per candidate eigenvalue, assemble the seam jumps $[u]$, $[\partial_n u]$ on an interleaved / $2\times$ finer Gauss–Legendre seam grid and compare both residuals, warning if the fine-grid residual significantly exceeds the collocation residual.
+1. **Independent interleaved fine-grid boundary residual verification** ([surface.f90](file:///Users/ville.uski/devel/hypermodes/surface.f90), [basis.f90](file:///Users/ville.uski/devel/hypermodes/basis.f90))
+   - Evaluates `[u]`, `[∂_n u]`, and `[∂_t u]` on an independent interleaved `nb1_test = 2 * nb1 + 1` seam grid (`init_error_test_grid`, `eval_fine_residuals_legacy`, `eval_fine_residuals_multi`) and takes `max(err_colloc, err_fine)` for certified modes while flagging high `fine_ratio` when `nb1` is under-resolved.
 
-2. **Tighten `err_out` using the full $L^2(\Sigma)$ Green's-formula norm**
-   - `err_out(j)` currently divides by `norm(w_j)` (the $L^2$ norm restricted to the reference collar(s) rather than $\|u_j\|_{L^2(\Sigma)} \ge \|u_j\|_{L^2(\text{collars})}$), which can overstate bounds by $10\times\text{–}1000\times$ for modes concentrated away from the collars or when `rc` is small.
-   - **Action:** Reuse `normconst = sqrt(|symplform|)` already computed in `writeevec` / `compute_orthonormal_modes_multi` (upgraded to a central difference $(f(\lambda + h) - f(\lambda - h)) / (2h)$ for $\partial_\lambda$), and report both collar-only and full-$L^2(\Sigma)$ error bounds.
+2. **Sharp $L^2(\Sigma)$ Green's-formula normalization with central-difference $\partial_\lambda$** ([surface.f90](file:///Users/ville.uski/devel/hypermodes/surface.f90))
+   - Replaced one-sided $\partial_\lambda$ with a balanced central difference (`deltalam = max(1e-5, rtol^(1/3)) * max(1, |lam|)`) in both `compute_orthonormal_modes_legacy` and `compute_orthonormal_modes_multi`, normalizing certified modes to full $\|u\|_{L^2(\Sigma)} = 1$ (with collar-norm floor protection) and propagating the Gram-orthonormalization rotation directly to `Aw_colloc`.
 
-3. **Certify multiplicity, spectral gap, and $L^2$-independence in `error_estimates`**
-   - Report inferred multiplicity $m$ ($\#\{\sigma_j < \text{sig0}\}$), gap ratio $\sigma_{m+1}/\sigma_m$, a warning if $\sigma_{\text{nsig}} < \text{sig0}$, and the smallest singular value $\min(\text{esigs})$ of the $L^2(\Sigma)$ Gram matrix `minner` to certify linear independence of the quasimodes.
+3. **Multiplicity, spectral gap, and Gram-condition certification** ([surface.f90](file:///Users/ville.uski/devel/hypermodes/surface.f90), [tasks.f90](file:///Users/ville.uski/devel/hypermodes/tasks.f90))
+   - `error_estimates` now appends `mult`, `gap_ratio` (`σ_{m+1}/σ_m`), `gram_min` ($\min(\text{esigs})$ of `minner`), and `fine_ratio`, and emits `stderr` warnings when `nsig` saturates, `fine_ratio > 5` with significant fine-grid residual, or `gram_min < 0.1`. `task = 2` and `task = 4` share identical certification and output formatting.
 
-4. **Unify `surf%LL` and separate tangential residuals in `c_err`**
-   - Align the collar/injectivity-radius constant `LL_k` in `init_general` ([surface.f90](file:///Users/ville.uski/devel/hypermodes/surface.f90)) with legacy `init` ([surface.f90](file:///Users/ville.uski/devel/hypermodes/surface.f90#L896)), and separate $[u]$, $[\partial_n u]$, and $[\partial_t u]$ components when `tans = .true.` instead of lumping `[dtan u]` into the bound norm.
+4. **Unified collar distance `LL` and separated jump norms** ([surface.f90](file:///Users/ville.uski/devel/hypermodes/surface.f90))
+   - Unified `LL` across legacy `init` (`two * asinh(rc)`) and multi-chart `init_general` (paired `a_r + a_l, c_r + c_l, two * asinh(rc)` vs. unpaired `a_r, b_r, c_r, asinh(rc)`), and separated `[u]`, `[∂_n u]`, `[∂_t u]` so `error_bound_const` uses `hypot(res_u, res_dn)` independently of `tans`.
 
 ---
 
