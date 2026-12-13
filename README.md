@@ -96,7 +96,8 @@ This research and early development were funded by the Leverhulme grant F/00 261
 &input
 task = 1          ! 1=eigenvalue search, 2=eigenvector Fourier coeffs, 3=refine eigenvalues,
                   ! 4=a posteriori error estimates, 5=eigenfunction grid for plotting,
-                  ! 6=one-shot pipeline (coarse scan -> refine -> certified errors)
+                  ! 6=one-shot pipeline (coarse scan -> refine -> certified errors),
+                  ! 7=spectral zeta function zeta_Delta(s) with truncation error estimates
 genus = 2         ! Surface genus (2..20; default 2 uses legacy genus-2 path unless pants is given)
 chart_mode = 0    ! 0=legacy (genus=2 without pants), 1=Option A (2g-2 pants charts),
                   ! 2=Option B (paired cylinder charts, g-1 charts for bridgeless graphs)
@@ -129,13 +130,18 @@ lam1 = 20.0       ! Search interval upper bound
 dlam1 = 0.001     ! Minimum step size (default: 0.001 for g=2, min(0.005, 0.05/(g-1)) for g>2)
 dlam2 = 0.2       ! Adaptive step factor: dlam = max(dlam1, sqrt(lam + 1) * sigma_1 * dlam2)
 ouf = 'sig'       ! Basename for singular value scan output (sig.000)
-ouf2 = 'eig'      ! Basename for task=1 output (eig.000), or exact filename for tasks 2..5
+ouf2 = 'eig'      ! Basename for task=1 output (eig.000), or exact filename for tasks 2..5, 7
+ouf6 = 'zeta.dat' ! Output filename for spectral zeta values and truncation errors (task=7)
 nsig = 5          ! Number of smallest singular values written (up to 64)
 nbi = 7           ! Maximum Brent minimization steps per candidate bracket
 bisec = .true.    ! Refine local minima in task=1
 sig0 = 0.1        ! Singular value threshold to trigger search / select degenerate modes
 tans = .true.     ! Include tangential derivative continuity (recommended)
 dl = 0.2          ! Rectangular plotting grid spacing for task=5
+s0 = -2.0         ! Lower bound of spectral zeta argument s grid (task=7)
+s1 = 4.0          ! Upper bound of spectral zeta argument s grid (task=7)
+ds = 0.5          ! Step size in s for task=7 (or set s_vals(:) explicitly)
+zeta_t0 = 0.0     ! Heat-trace splitting parameter t0 for task=7 (0 = automatic plateau t0*)
 rtol = 1.0e-12    ! Relative tolerance for radial ODE Taylor solver
 atol = 1.0e-12    ! Absolute tolerance for radial ODE Taylor solver
 /
@@ -286,3 +292,23 @@ Runs the full three-stage pipeline in a single invocation without manual interme
 3. **Certified error bounds (`[task6 3/3]`):** Runs `task = 4` on `eig2.000`, emitting full-$L^2(\Sigma)$ certified bounds, fine-grid checks, `mult`, `gap_ratio`, and `gram_min` to `error_estimates`.
 
 If no candidate eigenvalues are found in stage 1, stages 2–3 are skipped cleanly and header-only `eig2.000` / `error_estimates` files are written.
+
+### task=7
+
+Computes the spectral zeta function $\zeta_\Delta(s) = \sum_{\lambda_k > 0} \lambda_k^{-s}$ (and its meromorphic analytic continuation to all real $s \neq 1$, including the Casimir energy $s = -1/2$ and exact local spectral invariants at $s = 0, -1, -2, \dots$) from previously calculated Laplace–Beltrami eigenvalues via the Strohmaier–Uski Selberg heat-trace splitting (`arXiv:1110.2150`), and saves the numerical values together with per-$s$ truncation error estimates to `ouf6` (`zeta.dat` by default).
+
+- **Inputs:** Reads eigenvalues and multiplicities from `ouf2` (`eig` by default, automatically falling back to `eig2.000` then `eig.000`). Automatically recognizes `eig.000`/`eig2.000` singular-value files (using gap-aware multiplicity inference), `error_estimates` files (reading the certified `mult` column), 2-column `(lambda, mult)` files, or 1-column eigenvalue lists. Only `genus` ($\ge 2$) and the eigenvalue file are required; Fenchel–Nielsen `pants`/`ell` arrays need not be supplied.
+- **Argument grid:** Evaluates across the uniform grid `[s0, s1]` with step `ds` (default `s0 = -2.0`, `s1 = 4.0`, `ds = 0.5`; or explicit `s_vals(:)` in `&input`), cleanly skipping the simple pole at $s = 1$ (residue $g - 1$).
+- **Splitting parameter & truncation error estimates:** When `zeta_t0 <= 0` (default), automatically selects the optimal splitting $t_0^*$ balancing the omitted eigenvalue tail and omitted closed-geodesic hyperbolic contribution ($\Delta K(t_0^*) = 0$); an explicit positive splitting may be supplied via `zeta_t0` / `--zeta-t0` (`--t0`). For each $s$, writes:
+
+```
+# s  zeta(s)  err_trunc  err_tail  err_hyp  t0
+```
+
+where `err_tail` is the leading Weyl spectral-tail estimate for omitted eigenvalues $\lambda > \lambda_{\max}$, `err_hyp` estimates the omitted small-$t$ closed-geodesic hyperbolic term from the trace discrepancy, and `err_trunc = err_tail + err_hyp` is the total truncation error estimate (identically `0` at $s = 0, -1, -2, \dots$).
+
+Example (after running `task = 6` or `task = 1`):
+
+```sh
+./hypermodes examples/bolza_input.dat --task 7 --s0 -2.0 --s1 4.0 --ds 0.5 --ouf6 zeta.dat
+```
