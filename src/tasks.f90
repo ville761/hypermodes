@@ -22,8 +22,8 @@ use params
 implicit none
 public
 private :: refine_minimum, grow_scan_chunk, scan_chunk_t, &
-           resolve_eig_input, read_eigenvalues_file, write_col_header, &
-           write_error_estimates_file
+           resolve_eig_input, read_eigenvalues_file, read_spectrum_file, &
+           count_line_tokens, write_col_header, write_error_estimates_file
 
 type :: scan_chunk_t
   integer :: n = 0
@@ -773,6 +773,118 @@ subroutine task6(ell1,ell2,ell3,t1,t2,t3,N,lam0,lam1,dlam1,dlam2,nb1,ouf,rc, &
 end subroutine task6
 
 
+subroutine task7(infile, ouf6, genus, sig0, rtol, s_list, zeta_t0, alt_infile)
+  !-----------------------------------------------------------------------------!
+  ! Compute the spectral zeta function zeta_Delta(s) from previously computed   !
+  ! Laplace-Beltrami eigenvalues across s_list via the Strohmaier-Uski Selberg  !
+  ! heat-trace splitting, saving values and per-s truncation error estimates    !
+  ! (spectral Weyl tail + omitted closed-geodesic hyperbolic term) to ouf6.     !
+  !-----------------------------------------------------------------------------!
+  use params
+  use zeta, only : find_optimal_t0, estimate_hyperbolic_params, eval_spectral_zeta
+  implicit none
+
+  character(len=*), intent(in) :: infile, ouf6
+  integer, intent(in) :: genus
+  real(WP), intent(in) :: sig0, rtol, zeta_t0
+  real(WP), dimension(:), intent(in) :: s_list
+  character(len=*), intent(in), optional :: alt_infile
+
+  real(WP), dimension(:), allocatable :: lams
+  integer, dimension(:), allocatable :: mults
+  character(len=200) :: resolved_in, primary_in, iomsg_buf
+  real(WP) :: t0_star, t0_use, b_hyp, log_c_hyp, l_eff, lam_min, lam_max
+  real(WP) :: s_val, z_val, err_trunc, err_tail, err_hyp
+  integer :: i, ns_pts, n_eval, n_distinct, n_modes, iunit, iovar
+  logical :: found
+
+  if(genus < 2) then
+    call fatal_error('Error in task7: genus must be >= 2.')
+  end if
+  ns_pts = size(s_list)
+  if(ns_pts < 1) then
+    call fatal_error('Error in task7: No s values provided.')
+  end if
+  if(zeta_t0 < zero) then
+    call fatal_error('Error in task7: zeta_t0 must be >= 0 (0 = auto).')
+  end if
+
+  call resolve_eig_input(infile, resolved_in, .false., found, primary_in, alt_infile)
+  if(.not. found) then
+    call fatal_error('Error in task7: Cannot open ' // trim(primary_in) // ': file not found.')
+  end if
+  call read_spectrum_file(resolved_in, sig0, rtol, 'task7', lams, mults)
+
+  n_distinct = size(lams)
+  n_modes = sum(mults)
+  lam_min = lams(1)
+  lam_max = lams(n_distinct)
+
+  call find_optimal_t0(lams, mults, genus, t0_star)
+  call estimate_hyperbolic_params(lams, mults, genus, t0_star, b_hyp, log_c_hyp)
+  l_eff = two * sqrt(b_hyp)
+  if(zeta_t0 > zero) then
+    t0_use = zeta_t0
+  else
+    t0_use = t0_star
+  end if
+
+  n_eval = 0
+  do i = 1, ns_pts
+    if(abs(s_list(i) - one) > 1.0e-12_wp) n_eval = n_eval + 1
+  end do
+  if(n_eval == 0) then
+    deallocate(lams, mults)
+    call fatal_error('Error in task7: Spectral zeta function has a simple pole at s = 1 (residue = g - 1).')
+  end if
+
+  write(*, '(A,I0,A,I0,A,A,A,I0,A,F10.5,A,F10.5,A)') &
+    'Loaded ', n_distinct, ' distinct eigenvalues (', n_modes, ' modes) from ', &
+    trim(resolved_in), ' (g=', genus, ', lam in [', lam_min, ', ', lam_max, '])'
+  if(zeta_t0 > zero) then
+    write(*, '(A,F10.6,A,F10.6,A,F8.4,A)') &
+      'Selberg heat-trace splitting: explicit t0 = ', t0_use, &
+      ' (auto t0* = ', t0_star, ', inferred L_eff ~ ', l_eff, ')'
+  else
+    write(*, '(A,F10.6,A,F8.4,A)') &
+      'Selberg heat-trace splitting: auto t0* = ', t0_use, &
+      ' (inferred L_eff ~ ', l_eff, ')'
+  end if
+
+  open(newunit=iunit, file=trim(ouf6), status='unknown', iostat=iovar, iomsg=iomsg_buf)
+  if(iovar /= 0) then
+    deallocate(lams, mults)
+    call fatal_error('Error in task7: Cannot open ' // trim(ouf6) // ': ' // trim(iomsg_buf))
+  end if
+
+  write(iunit, '(A)') '# Spectral zeta function zeta_Delta(s) via Selberg heat-trace splitting'
+  write(iunit, '(A,A,A,I0,A,I0,A,I0,A,G16.8,A,G16.8,A,G16.8,A,G16.8,A,G14.6)') &
+    '# input=', trim(resolved_in), '  genus=', genus, '  distinct=', n_distinct, &
+    '  modes=', n_modes, '  lam_min=', lam_min, '  lam_max=', lam_max, &
+    '  t0=', t0_use, '  t0_opt=', t0_star, '  L_eff=', l_eff
+  write(iunit, '(A)') '# s  zeta(s)  err_trunc  err_tail  err_hyp  t0'
+
+  write(*, '(A)') '         s               zeta(s)        err_trunc     err_tail      err_hyp'
+  do i = 1, ns_pts
+    s_val = s_list(i)
+    if(abs(s_val - one) <= 1.0e-12_wp) then
+      write(*, '(A,I0,A)') '  Skipping s = 1.0 (simple pole of zeta_Delta(s) with residue g - 1 = ', genus - 1, ').'
+      cycle
+    end if
+    call eval_spectral_zeta(lams, mults, genus, s_val, t0_use, b_hyp, log_c_hyp, &
+                            z_val, err_trunc, err_tail, err_hyp)
+    write(iunit, '(G22.14,1X,G24.16,1X,3(ES16.8,1X),G16.8)') &
+      s_val, z_val, err_trunc, err_tail, err_hyp, t0_use
+    write(*, '(F11.4,2X,F20.12,2X,3(ES12.4,2X))') &
+      s_val, z_val, err_trunc, err_tail, err_hyp
+  end do
+
+  close(iunit)
+  write(*, '(A,A)') 'Saved spectral zeta values and truncation error estimates to: ', trim(ouf6)
+  deallocate(lams, mults)
+end subroutine task7
+
+
 subroutine refine_minimum(x1, x2, x3, y1, y2, y3, nbi, ns, lam_best, sigs_best, have_sigs, verbose, fm1)
   ! Refine a bracketed local minimum x1 < x2 < x3 (y2 < y1, y3) by safeguarded
   ! parabolic interpolation (Brent's method) on f(lam) = sigma_1(lam)^2.
@@ -1055,5 +1167,153 @@ subroutine read_eigenvalues_file(filepath, caller, lams)
   end do
   close(iunit)
 end subroutine read_eigenvalues_file
+
+pure integer function count_line_tokens(line) result(ntok)
+  ! Count whitespace-separated tokens in a single line.
+  character(len=*), intent(in) :: line
+  integer :: i, nch
+  logical :: in_tok
+
+  ntok = 0
+  in_tok = .false.
+  nch = len_trim(line)
+  do i = 1, nch
+    if(line(i:i) == ' ' .or. line(i:i) == achar(9)) then
+      in_tok = .false.
+    else if(.not. in_tok) then
+      ntok = ntok + 1
+      in_tok = .true.
+    end if
+  end do
+end function count_line_tokens
+
+subroutine read_spectrum_file(filepath, sig0, rtol, caller, lams, mults)
+  ! Read positive eigenvalues and multiplicities from a hypermodes eig/eig2 file,
+  ! an error_estimates file, a 2-column (lambda, mult) file, or a 1-column list.
+  ! Returns arrays sorted in ascending order of lambda.
+  use surface, only : count_cluster_multiplicity
+  use util, only : sort
+  character(len=*), intent(in) :: filepath, caller
+  real(WP), intent(in) :: sig0, rtol
+  real(WP), dimension(:), allocatable, intent(out) :: lams
+  integer, dimension(:), allocatable, intent(out) :: mults
+
+  character(len=4096) :: line
+  character(len=200) :: iomsg_buf
+  integer :: iunit, iovar, nrows, nvalid, ntok, mult_i, k
+  real(WP), dimension(:), allocatable :: row_vals, tmp_lams, sorted_lams
+  integer, dimension(:), allocatable :: tmp_mults, order_idx
+  real(WP) :: lam_i
+  logical :: is_err_file, has_sigma_hdr
+
+  open(newunit=iunit, file=trim(filepath), status='old', iostat=iovar, iomsg=iomsg_buf)
+  if(iovar /= 0) then
+    call fatal_error('Error in ' // trim(caller) // ': Cannot open ' // trim(filepath) // ': ' // trim(iomsg_buf))
+  end if
+
+  nrows = 0
+  is_err_file = .false.
+  has_sigma_hdr = .false.
+  do
+    read(iunit, '(A)', iostat=iovar, iomsg=iomsg_buf) line
+    if(is_iostat_end(iovar)) exit
+    if(iovar /= 0) then
+      close(iunit)
+      call fatal_error('Error in ' // trim(caller) // ': Failed scanning ' // trim(filepath) // ': ' // trim(iomsg_buf))
+    end if
+    line = adjustl(line)
+    if(len_trim(line) == 0) cycle
+    if(line(1:1) == '#') then
+      if(index(line, 'mult') > 0 .and. index(line, 'gap_ratio') > 0) is_err_file = .true.
+      if(index(line, 'sigma_') > 0) has_sigma_hdr = .true.
+      cycle
+    end if
+    nrows = nrows + 1
+  end do
+
+  if(nrows <= 0) then
+    close(iunit)
+    call fatal_error('Error in ' // trim(caller) // ': No eigenvalues found in ' // trim(filepath) // '.')
+  end if
+
+  allocate(tmp_lams(nrows), tmp_mults(nrows))
+  rewind(iunit)
+  nvalid = 0
+  do
+    read(iunit, '(A)', iostat=iovar, iomsg=iomsg_buf) line
+    if(is_iostat_end(iovar)) exit
+    if(iovar /= 0) then
+      close(iunit)
+      deallocate(tmp_lams, tmp_mults)
+      call fatal_error('Error in ' // trim(caller) // ': Failed reading ' // trim(filepath) // ': ' // trim(iomsg_buf))
+    end if
+    line = adjustl(line)
+    if(len_trim(line) == 0 .or. line(1:1) == '#') cycle
+
+    ntok = count_line_tokens(line)
+    if(ntok < 1) cycle
+    allocate(row_vals(ntok))
+    read(line, *, iostat=iovar, iomsg=iomsg_buf) row_vals(1:ntok)
+    if(iovar /= 0) then
+      deallocate(row_vals, tmp_lams, tmp_mults)
+      close(iunit)
+      call fatal_error('Error in ' // trim(caller) // ': Failed parsing row in ' // trim(filepath) // ': ' // trim(iomsg_buf))
+    end if
+
+    lam_i = row_vals(1)
+    if(lam_i <= zero) then
+      deallocate(row_vals)
+      cycle
+    end if
+
+    if(is_err_file .and. ntok >= 6) then
+      mult_i = nint(row_vals(ntok - 3))
+      if(mult_i <= 0) then
+        write(error_unit, '(A,A,A,G14.6,A)') &
+          'Warning in ', trim(caller), ': Skipping lam = ', lam_i, ' with non-positive multiplicity.'
+        deallocate(row_vals)
+        cycle
+      end if
+    else if(ntok == 1) then
+      mult_i = 1
+    else if(ntok == 2 .and. .not. has_sigma_hdr .and. &
+            row_vals(2) >= one .and. abs(row_vals(2) - real(nint(row_vals(2)), wp)) <= 1.0e-9_wp) then
+      mult_i = nint(row_vals(2))
+    else
+      if(row_vals(2) >= sig0) then
+        write(error_unit, '(A,A,A,G14.6,A,ES10.3,A,ES10.3)') &
+          'Warning in ', trim(caller), ': Skipping candidate lam = ', lam_i, &
+          ' with sigma_1 = ', row_vals(2), ' >= sig0 = ', sig0
+        deallocate(row_vals)
+        cycle
+      end if
+      mult_i = count_cluster_multiplicity(row_vals(2:ntok), sig0, rtol)
+      if(mult_i == ntok - 1 .and. ntok - 1 > 1) then
+        write(error_unit, '(A,A,A,I0,A,G14.6,A)') &
+          'Warning in ', trim(caller), ': All ', ntok - 1, &
+          ' singular values < sig0 at lam = ', lam_i, ' (multiplicity may exceed nsig).'
+      end if
+    end if
+
+    nvalid = nvalid + 1
+    tmp_lams(nvalid) = lam_i
+    tmp_mults(nvalid) = mult_i
+    deallocate(row_vals)
+  end do
+  close(iunit)
+
+  if(nvalid <= 0) then
+    deallocate(tmp_lams, tmp_mults)
+    call fatal_error('Error in ' // trim(caller) // ': No valid positive eigenvalues found in ' // trim(filepath) // '.')
+  end if
+
+  allocate(sorted_lams(nvalid), order_idx(nvalid), lams(nvalid), mults(nvalid))
+  call sort(tmp_lams(1:nvalid), sorted_lams, order_idx, dir=1)
+  do k = 1, nvalid
+    lams(k) = sorted_lams(k)
+    mults(k) = tmp_mults(order_idx(k))
+  end do
+  deallocate(tmp_lams, tmp_mults, sorted_lams, order_idx)
+end subroutine read_spectrum_file
 
 end module tasks

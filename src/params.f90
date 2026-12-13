@@ -20,6 +20,7 @@ module params
   integer, parameter :: MAX_GENUS = 20
   integer, parameter :: MAX_PANTS = 2 * MAX_GENUS - 2
   integer, parameter :: MAX_CUFFS = 3 * MAX_GENUS - 3
+  integer, parameter :: MAX_SVALS = 256
   real(WP), parameter :: pi = 3.1415926535897932384626433832795028841968_wp
   real(WP), parameter :: twopi = 6.2831853071795864769252867665590057683936_wp
   real(WP), parameter :: roottwo = 1.4142135623730950488016887242096980786_wp

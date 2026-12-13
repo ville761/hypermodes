@@ -1316,6 +1316,168 @@ sig0 = 0.05
                 self.assertLess(row[16], 5.0)
                 self.assertTrue(all(e < 1.0e-2 for e in row[1:9]))
 
+    def test_task7_spectral_zeta_pipeline_and_formats(self):
+        # 1. End-to-end task=6 -> task=7 on Bolza (auto fallback to eig2.000, plus error_estimates input)
+        with tempfile.TemporaryDirectory(prefix="hypermodes_task7_bolza_") as tmpdir:
+            tmp = Path(tmpdir)
+            proc6 = subprocess.run(
+                [
+                    str(HYPERMODES_BIN),
+                    str(REPO_ROOT / "examples" / "bolza_input.dat"),
+                    "--task", "6",
+                    "--target-err", "1e-6",
+                    "--lam0", "0.0",
+                    "--lam1", "20.0",
+                ],
+                cwd=tmp,
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            self.assertEqual(proc6.returncode, 0, proc6.stderr)
+
+            proc7 = subprocess.run(
+                [
+                    str(HYPERMODES_BIN),
+                    str(REPO_ROOT / "examples" / "bolza_input.dat"),
+                    "--task", "7",
+                    "--s0", "-2.0",
+                    "--s1", "3.0",
+                    "--ds", "0.5",
+                ],
+                cwd=tmp,
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            self.assertEqual(proc7.returncode, 0, proc7.stderr)
+            self.assertIn("Skipping s = 1.0", proc7.stdout)
+            zeta_path = tmp / "zeta.dat"
+            self.assertTrue(zeta_path.exists())
+            zeta_text = zeta_path.read_text()
+            self.assertIn("# s  zeta(s)  err_trunc  err_tail  err_hyp  t0", zeta_text)
+
+            rows = [parse_float_tokens(ln) for ln in data_lines(zeta_text)]
+            # [-2, -1.5, -1, -0.5, 0, 0.5, (skip 1.0), 1.5, 2, 2.5, 3] => 10 rows
+            self.assertEqual(len(rows), 10)
+            by_s = {round(r[0], 6): r for r in rows}
+            self.assertNotIn(1.0, by_s)
+
+            # Exact local invariants and zero truncation error at non-positive integers
+            self.assertAlmostEqual(by_s[0.0][1], -4.0 / 3.0, delta=1.0e-12)
+            self.assertEqual(by_s[0.0][2], 0.0)
+            self.assertAlmostEqual(by_s[-1.0][1], -1.0 / 15.0, delta=1.0e-12)
+            self.assertEqual(by_s[-1.0][2], 0.0)
+            self.assertAlmostEqual(by_s[-2.0][1], -8.0 / 315.0, delta=1.0e-11)
+            self.assertEqual(by_s[-2.0][2], 0.0)
+
+            # Non-integer s: Casimir energy s = -0.5 and s = 2.0 with positive truncation errors
+            r_half = by_s[-0.5]
+            self.assertEqual(len(r_half), 6)
+            self.assertGreater(r_half[2], 0.0)
+            self.assertGreater(r_half[3], 0.0)
+            self.assertGreater(r_half[4], 0.0)
+            self.assertAlmostEqual(r_half[2], r_half[3] + r_half[4], delta=1.0e-7 * r_half[2])
+            self.assertAlmostEqual(r_half[1], -0.6500062, delta=2.0 * r_half[2])
+
+            r_two = by_s[2.0]
+            self.assertAlmostEqual(r_two[1], 0.4630355, delta=2.0 * r_two[2])
+
+            # Same result when reading directly from error_estimates (with explicit mult column)
+            proc7_err = subprocess.run(
+                [
+                    str(HYPERMODES_BIN),
+                    "--task", "7",
+                    "--genus", "2",
+                    "--ouf2", "error_estimates",
+                    "--ouf6", "zeta_err.dat",
+                    "--s0", "-0.5",
+                    "--s1", "2.0",
+                    "--ds", "2.5",
+                ],
+                cwd=tmp,
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            self.assertEqual(proc7_err.returncode, 0, proc7_err.stderr)
+            rows_err = [parse_float_tokens(ln) for ln in data_lines((tmp / "zeta_err.dat").read_text())]
+            self.assertEqual(len(rows_err), 2)
+            self.assertAlmostEqual(rows_err[0][1], r_half[1], delta=1.0e-12)
+            self.assertAlmostEqual(rows_err[1][1], r_two[1], delta=1.0e-12)
+
+        # 2. 2-column (lambda, mult) pairs file for genus=3 without pants/ell required
+        with tempfile.TemporaryDirectory(prefix="hypermodes_task7_klein_") as tmpdir:
+            tmp = Path(tmpdir)
+            proc_k = subprocess.run(
+                [
+                    str(HYPERMODES_BIN),
+                    "--task", "7",
+                    "--genus", "3",
+                    "--ouf2", str(REPO_ROOT / "examples" / "klein_quartic_eigen.dat"),
+                    "--ouf6", "klein_zeta.dat",
+                    "--s0", "-1.0",
+                    "--s1", "3.0",
+                    "--ds", "1.0",
+                ],
+                cwd=tmp,
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            self.assertEqual(proc_k.returncode, 0, proc_k.stderr)
+            rows_k = [parse_float_tokens(ln) for ln in data_lines((tmp / "klein_zeta.dat").read_text())]
+            self.assertEqual(len(rows_k), 4)  # -1, 0, (skip 1), 2, 3
+            by_sk = {round(r[0], 6): r for r in rows_k}
+            self.assertAlmostEqual(by_sk[0.0][1], -5.0 / 3.0, delta=1.0e-12)
+            self.assertAlmostEqual(by_sk[-1.0][1], -2.0 / 15.0, delta=1.0e-12)
+            self.assertGreater(by_sk[2.0][1], 1.4)
+            self.assertLess(by_sk[2.0][1], 1.6)
+            self.assertGreater(by_sk[2.0][2], 0.0)
+
+        # 3. Namelist s_vals array and explicit zeta_t0
+        proc_svals, out_svals = run_hypermodes(
+            """
+task = 7
+genus = 2
+s_vals = -0.5, 2.0, 3.0
+zeta_t0 = 0.25
+ouf2 = 'eig_pairs'
+ouf6 = 'custom_zeta.dat'
+""",
+            extra_files={
+                "eig_pairs": (
+                    "3.83888725884306 3\n"
+                    "5.35360134118940 4\n"
+                    "8.24955481520689 2\n"
+                    "14.7262167878228 4\n"
+                    "15.0489161332720 3\n"
+                    "18.6588196272474 3\n"
+                )
+            },
+        )
+        self.assertEqual(proc_svals.returncode, 0, proc_svals.stderr)
+        self.assertIn("custom_zeta.dat", out_svals)
+        rows_sv = [parse_float_tokens(ln) for ln in data_lines(out_svals["custom_zeta.dat"])]
+        self.assertEqual([round(r[0], 6) for r in rows_sv], [-0.5, 2.0, 3.0])
+        for r in rows_sv:
+            self.assertAlmostEqual(r[5], 0.25, delta=1.0e-12)
+
+    def test_task7_error_handling(self):
+        cases = [
+            ("task = 7\ngenus = 1\n", "genus must be >= 2"),
+            ("task = 7\ngenus = 2\ns0 = 3.0\ns1 = 1.0\n", "s1 must be >= s0"),
+            ("task = 7\ngenus = 2\ns0 = 0.0\ns1 = 2.0\nds = 0.0\n", "ds must be > 0"),
+            ("task = 7\ngenus = 2\nzeta_t0 = -0.1\n", "zeta_t0 must be >= 0"),
+            ("task = 7\ngenus = 2\ns0 = 1.0\ns1 = 1.0\nouf2 = 'eig_p'\n", "simple pole at s = 1"),
+            ("task = 7\ngenus = 2\nouf2 = 'missing_eig_file'\n", "file not found"),
+        ]
+        for body, expected_msg in cases:
+            extra = {"eig_p": "3.838887 3\n"} if "eig_p" in body else None
+            proc, _ = run_hypermodes(body, extra_files=extra)
+            self.assertNotEqual(proc.returncode, 0, f"Expected failure for:\n{body}")
+            self.assertIn(expected_msg, proc.stderr, f"Missing '{expected_msg}' in stderr:\n{proc.stderr}")
+
 
 if __name__ == "__main__":
     unittest.main()

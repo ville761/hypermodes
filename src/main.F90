@@ -47,14 +47,16 @@ program emodes
   real(WP) :: dl ! size of unit cell for plotting
   integer :: N, nb1, nsig, nbi, ns, nr, task, iovar, n_preset
   integer :: ierr,my_id,nthreads,omp_threads
-  integer :: genus, chart_mode, svd_mode, npants, ncuffs, nargs, arg_len, arg_stat
+  integer :: genus, chart_mode, svd_mode, npants, ncuffs, nargs, arg_len, arg_stat, ns_pts, k_s
   real(WP) :: ell(MAX_CUFFS), twist(MAX_CUFFS)
   integer :: pants(3, MAX_PANTS)
   real(WP) :: lam0,lam1,dlam1,dlam2,rc,sig0,rtol,atol,lam02,lam12,d,ld,p(6),Lp
   real(WP) :: target_err, p_acc, nb_fac
+  real(WP) :: s0, s1, ds, zeta_t0, s_vals(MAX_SVALS)
+  real(WP), dimension(:), allocatable :: s_list
   logical :: thereis,bisec,tans,use_general,explicit_input
   character(len=24) :: mode_str, svd_str
-  character(len=100) :: ouf,ouf2,ouf3,ouf4,ouf5,sigf,eigf
+  character(len=100) :: ouf,ouf2,ouf3,ouf4,ouf5,ouf6,sigf,eigf
   character(len=200) :: iomsg_buf
   character(len=512) :: input_file
   character(len=3) :: cid
@@ -62,7 +64,8 @@ program emodes
   ! input parameters
   namelist /input/ell1,ell2,ell3,t1,t2,t3,N,lam0,lam1,dlam1,dlam2,nb1,ouf, &
     nsig,bisec,nbi,sig0,ouf2,nr,rtol,atol,dl,task,tans, &
-    ouf3,Lp, ouf4, genus, ell, twist, pants, chart_mode, svd_mode, target_err
+    ouf3,Lp, ouf4, ouf6, genus, ell, twist, pants, chart_mode, svd_mode, target_err, &
+    s0, s1, ds, s_vals, zeta_t0
 
 #if MPI==1
   call MPI_INIT(ierr)
@@ -119,6 +122,13 @@ program emodes
   ! later on.
   ouf4 = 'error_estimates'
   ouf5 = 'psi-data'
+  ouf6 = 'zeta.dat'
+  ! spectral zeta function defaults (task = 7)
+  s0 = -2.0_wp
+  s1 = 4.0_wp
+  ds = 0.5_wp
+  s_vals = UNSET_REAL
+  zeta_t0 = zero
   rc = -0.8_wp
   ! minimum dlam (sentinel resolved after reading genus / target_err)
   dlam1 = UNSET_REAL
@@ -251,7 +261,43 @@ program emodes
     call fatal_error('Error in input.dat: nsig must be >= 1.')
   end if
 
-  if(use_general) then
+  if(task == 7) then
+    if(genus < 2) then
+      call fatal_error('Error in input.dat: genus must be >= 2 for task 7.')
+    end if
+    if(zeta_t0 < zero) then
+      call fatal_error('Error in input.dat: zeta_t0 must be >= 0 (0 = auto) for task 7.')
+    end if
+    if(any(s_vals /= UNSET_REAL)) then
+      ns_pts = count(s_vals /= UNSET_REAL)
+      allocate(s_list(ns_pts))
+      ns_pts = 0
+      do k_s = 1, MAX_SVALS
+        if(s_vals(k_s) /= UNSET_REAL) then
+          ns_pts = ns_pts + 1
+          s_list(ns_pts) = s_vals(k_s)
+        end if
+      end do
+    else
+      if(s1 < s0) then
+        call fatal_error('Error in input.dat: s1 must be >= s0 for task 7.')
+      end if
+      if(s1 == s0) then
+        ns_pts = 1
+        allocate(s_list(1))
+        s_list(1) = s0
+      else
+        if(ds <= zero) then
+          call fatal_error('Error in input.dat: ds must be > 0 for task 7.')
+        end if
+        ns_pts = floor((s1 - s0) / ds + 1.0e-9_wp) + 1
+        allocate(s_list(ns_pts))
+        do k_s = 1, ns_pts
+          s_list(k_s) = s0 + real(k_s - 1, wp) * ds
+        end do
+      end if
+    end if
+  else if(use_general) then
     if(genus < 2 .or. genus > MAX_GENUS) then
       call fatal_error('Error in input.dat: genus must be between 2 and MAX_GENUS.')
     end if
@@ -338,6 +384,18 @@ program emodes
           'pipeline: lam=[', lam0, ', ', lam1, ']  dlam1=', dlam1, '  nbi=', nbi, &
           '  out=', trim(ouf3), '.000, ', trim(ouf4)
     end select
+  else if(task == 7) then
+    write(*,'(A,I1,A,I0,4A)') 'hypermodes: task=', task, '  genus=', genus, &
+      '  in=', trim(ouf2), '  out=', trim(ouf6)
+    if(zeta_t0 > zero) then
+      write(*,'(A,I0,A,G11.4,A,G11.4,A,G11.4)') &
+        'zeta: n_s=', size(s_list), '  s=[', minval(s_list), ', ', maxval(s_list), &
+        ']  t0=', zeta_t0
+    else
+      write(*,'(A,I0,A,G11.4,A,G11.4,A)') &
+        'zeta: n_s=', size(s_list), '  s=[', minval(s_list), ', ', maxval(s_list), &
+        ']  t0=auto'
+    end if
   end if
 
   select case(task)
@@ -418,6 +476,9 @@ program emodes
         call task6(ell1,ell2,ell3,t1,t2,t3,N,lam0,lam1,dlam1,dlam2,nb1,ouf,rc, &
           nsig,nbi,sig0,ouf2,ouf3,ouf4,nr,rtol,atol,tans)
       end if
+    case(7)
+      call task7(ouf2, ouf6, genus, sig0, rtol, s_list, zeta_t0, alt_infile=ouf3)
+      if(allocated(s_list)) deallocate(s_list)
     case default
       call fatal_error('Error: Unknown task.')
   end select
@@ -571,6 +632,14 @@ contains
         call parse_real_opt(flag_raw, val, tmp_r); if(apply) t3 = tmp_r
       case('--rc')
         call parse_real_opt(flag_raw, val, tmp_r); if(apply) rc = tmp_r
+      case('--s0')
+        call parse_real_opt(flag_raw, val, tmp_r); if(apply) s0 = tmp_r
+      case('--s1')
+        call parse_real_opt(flag_raw, val, tmp_r); if(apply) s1 = tmp_r
+      case('--ds')
+        call parse_real_opt(flag_raw, val, tmp_r); if(apply) ds = tmp_r
+      case('--zeta-t0', '--t0')
+        call parse_real_opt(flag_raw, val, tmp_r); if(apply) zeta_t0 = tmp_r
       case('--bisec')
         call parse_bool_opt(flag_raw, val, tmp_l); if(apply) bisec = tmp_l
       case('--tans')
@@ -587,6 +656,9 @@ contains
       case('--ouf4')
         if(len_trim(val) > len(ouf4)) call fatal_error('Error in main: Value too long for --ouf4.')
         if(apply) ouf4 = trim(val)
+      case('--ouf6')
+        if(len_trim(val) > len(ouf6)) call fatal_error('Error in main: Value too long for --ouf6.')
+        if(apply) ouf6 = trim(val)
       case default
         matched = .false.
     end select
@@ -670,8 +742,8 @@ contains
     write(*, '(A)') '  then applies any CLI flag overrides (--flag val or --flag=val).'
     write(*, '(A)') ''
     write(*, '(A)') 'Common options:'
-    write(*, '(A)') '  --task <1..6>           1=scan, 2=eigvecs, 3=refine, 4=error, 5=plot, 6=pipeline'
-    write(*, '(A)') '  --genus <int>           Surface genus (2..20)'
+    write(*, '(A)') '  --task <1..7>           1=scan, 2=eigvecs, 3=refine, 4=error, 5=plot, 6=pipeline, 7=zeta'
+    write(*, '(A)') '  --genus <int>           Surface genus (2..20; >= 2 for task=7)'
     write(*, '(A)') '  --chart-mode <0|1|2>    Chart mode: 0=auto/legacy, 1=Option A, 2=Option B'
     write(*, '(A)') '  --svd-mode <0|1|2>      SVD backend: 0=auto, 1=dense, 2=sparse LOBPCG'
     write(*, '(A)') '  --N <int> --nb1 <int>   Fourier cutoff N and boundary GL points nb1'
@@ -684,7 +756,9 @@ contains
     write(*, '(A)') '  --bisec <bool> --tans <bool>  Refinement and tangential continuity flags'
     write(*, '(A)') '  --ell1..3 <r> --t1..3 <r> --rc <r>  Genus-2 lengths, twists, collar cutoff'
     write(*, '(A)') '  --dl <r>                Plot grid spacing (task=5)'
-    write(*, '(A)') '  --ouf/--ouf2/--ouf3/--ouf4 <name>   Output/input basenames'
+    write(*, '(A)') '  --s0 <r> --s1 <r> --ds <r>  Spectral zeta argument grid [s0, s1] step ds (task=7)'
+    write(*, '(A)') '  --zeta-t0 <r> (--t0)    Heat-trace splitting t0 (0 = auto plateau, task=7)'
+    write(*, '(A)') '  --ouf/--ouf2/--ouf3/--ouf4/--ouf6 <name>  Output/input basenames'
     write(*, '(A)') '  -h, --help              Show this help message and exit'
   end subroutine print_cli_help
 
