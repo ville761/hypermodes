@@ -11,11 +11,11 @@ else
 LINALG_OBJ = $(SRCDIR)/linalg.o
 endif
 
-OBJS	= $(SRCDIR)/params.o $(SRCDIR)/util.o $(SRCDIR)/basis.o $(SRCDIR)/surface.o $(SRCDIR)/main.o $(SRCDIR)/fermi.o $(LINALG_OBJ) $(SRCDIR)/tasks.o
+OBJS	= $(SRCDIR)/params.o $(SRCDIR)/util.o $(SRCDIR)/basis.o $(SRCDIR)/surface.o $(SRCDIR)/main.o $(SRCDIR)/fermi.o $(LINALG_OBJ) $(SRCDIR)/zeta.o $(SRCDIR)/tasks.o
 # quad precision version
-#OBJS	= $(SRCDIR)/params.o $(SRCDIR)/util.o $(SRCDIR)/basis.o $(SRCDIR)/surface.o $(SRCDIR)/main.o $(SRCDIR)/fermi.o $(SRCDIR)/linalg_nolapack.o $(SRCDIR)/tasks.o
+#OBJS	= $(SRCDIR)/params.o $(SRCDIR)/util.o $(SRCDIR)/basis.o $(SRCDIR)/surface.o $(SRCDIR)/main.o $(SRCDIR)/fermi.o $(SRCDIR)/linalg_nolapack.o $(SRCDIR)/zeta.o $(SRCDIR)/tasks.o
 TEST_TARGET	= test_unit$(EXEEXT)
-TEST_OBJS	= $(SRCDIR)/params.o $(SRCDIR)/util.o $(SRCDIR)/basis.o $(SRCDIR)/surface.o $(SRCDIR)/fermi.o $(LINALG_OBJ) tests/test_harness.o tests/test_unit.o
+TEST_OBJS	= $(SRCDIR)/params.o $(SRCDIR)/util.o $(SRCDIR)/basis.o $(SRCDIR)/surface.o $(SRCDIR)/fermi.o $(LINALG_OBJ) $(SRCDIR)/zeta.o tests/test_harness.o tests/test_unit.o
 
 .PHONY: all test test-unit test-cli test-bolza test-klein test-bring bench clean
 PYTHON ?= python3
@@ -62,7 +62,8 @@ clean:
 $(SRCDIR)/basis.o: $(SRCDIR)/params.o $(SRCDIR)/util.o
 $(SRCDIR)/fermi.o: $(SRCDIR)/params.o $(SRCDIR)/util.o $(LINALG_OBJ)
 $(SRCDIR)/main.o: $(SRCDIR)/params.o $(SRCDIR)/tasks.o
-$(SRCDIR)/tasks.o: $(SRCDIR)/params.o $(SRCDIR)/surface.o $(SRCDIR)/util.o
+$(SRCDIR)/zeta.o: $(SRCDIR)/params.o $(SRCDIR)/util.o
+$(SRCDIR)/tasks.o: $(SRCDIR)/params.o $(SRCDIR)/surface.o $(SRCDIR)/util.o $(SRCDIR)/zeta.o
 $(SRCDIR)/surface.o: $(SRCDIR)/params.o $(SRCDIR)/fermi.o $(SRCDIR)/util.o $(LINALG_OBJ) $(SRCDIR)/basis.o
 #$(SRCDIR)/surface.o: $(SRCDIR)/params.o $(SRCDIR)/fermi.o $(SRCDIR)/util.o $(SRCDIR)/linalg_nolapack.o $(SRCDIR)/basis.o
 $(SRCDIR)/linalg.o: $(SRCDIR)/params.o
@@ -70,4 +71,4 @@ $(SRCDIR)/linalg_nolapack.o: $(SRCDIR)/params.o
 $(SRCDIR)/util.o: $(LINALG_OBJ) $(SRCDIR)/params.o
 #$(SRCDIR)/util.o: $(SRCDIR)/linalg_nolapack.o $(SRCDIR)/params.o
 tests/test_harness.o: $(SRCDIR)/params.o
-tests/test_unit.o: $(SRCDIR)/params.o $(SRCDIR)/util.o $(SRCDIR)/fermi.o $(SRCDIR)/basis.o $(SRCDIR)/surface.o $(LINALG_OBJ) tests/test_harness.o
+tests/test_unit.o: $(SRCDIR)/params.o $(SRCDIR)/util.o $(SRCDIR)/fermi.o $(SRCDIR)/basis.o $(SRCDIR)/surface.o $(LINALG_OBJ) $(SRCDIR)/zeta.o tests/test_harness.o

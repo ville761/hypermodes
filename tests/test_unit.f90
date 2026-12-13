@@ -18,6 +18,8 @@ program test_unit
   call test_surface_multichart_bolza_and_dumbbell()
   call test_surface_sparse_vs_dense_svd()
   call test_surface_error_certification()
+  call test_zeta_special_functions()
+  call test_zeta_identities_and_truncation()
 
   call test_summary()
 
@@ -855,5 +857,129 @@ contains
 
     call end_test()
   end subroutine test_surface_error_certification
+
+  subroutine test_zeta_special_functions()
+    use zeta, only : inv_gamma, expint_e1, gamma_star, q_reg_gamma, u_upper_gamma
+    real(WP), parameter :: s_grid(13) = [-5.5_wp, -3.5_wp, -1.5_wp, -1.0_wp, -0.5_wp, &
+      -1.0e-2_wp, zero, 1.0e-2_wp, 0.5_wp, 1.5_wp, 2.0_wp, 4.0_wp, 8.0_wp]
+    real(WP), parameter :: x_grid(6) = [0.01_wp, 0.3_wp, 1.49_wp, 1.51_wp, 5.0_wp, 20.0_wp]
+    real(WP), parameter :: u_a_grid(10) = [-3.5_wp, -2.0_wp, -1.0_wp, -0.5_wp, -1.0e-6_wp, &
+      zero, 1.0e-6_wp, 0.5_wp, 2.5_wp, 5.5_wp]
+    integer :: is, ix
+    real(WP) :: s, x, qv, gs, gs1, rhs, u0, u1, u_m, u_0, u_p, scale_v
+
+    call begin_test('zeta: inv_gamma, expint_e1, gamma_star, q_reg_gamma, u_upper_gamma')
+
+    call assert_near_real(inv_gamma(zero), zero, 1.0e-15_wp, 'inv_gamma(0) /= 0')
+    call assert_near_real(inv_gamma(-1.0_wp), zero, 1.0e-15_wp, 'inv_gamma(-1) /= 0')
+    call assert_near_real(inv_gamma(-5.0_wp), zero, 1.0e-15_wp, 'inv_gamma(-5) /= 0')
+    call assert_near_real(inv_gamma(one), one, 1.0e-15_wp, 'inv_gamma(1) /= 1')
+    call assert_near_real(inv_gamma(5.0_wp), one / 24.0_wp, 1.0e-15_wp, 'inv_gamma(5) /= 1/24')
+    call assert_near_real(inv_gamma(half), one / sqrt(pi), 1.0e-14_wp, 'inv_gamma(1/2) mismatch')
+    call assert_near_real(inv_gamma(-half), -one / (two * sqrt(pi)), 1.0e-14_wp, 'inv_gamma(-1/2) mismatch')
+
+    ! Known E1(x) benchmarks (Abramowitz & Stegun)
+    call assert_near_real(expint_e1(0.1_wp), 1.8229239584193907_wp, 1.0e-13_wp, 'E1(0.1) mismatch')
+    call assert_near_real(expint_e1(1.0_wp), 0.2193839343955203_wp, 1.0e-13_wp, 'E1(1.0) mismatch')
+    call assert_near_real(expint_e1(5.0_wp), 0.001148295591275326_wp, 1.0e-14_wp, 'E1(5.0) mismatch')
+
+    ! Identity Q(s, x) + x^s * gamma*(s, x) = 1 and recurrence for gamma*
+    do is = 1, size(s_grid)
+      s = s_grid(is)
+      do ix = 1, size(x_grid)
+        x = x_grid(ix)
+        qv = q_reg_gamma(s, x)
+        gs = gamma_star(s, x)
+        gs1 = gamma_star(s + one, x)
+        scale_v = max(one, abs(qv), abs(exp(s * log(x)) * gs))
+        call assert_near_real(qv + exp(s * log(x)) * gs, one, 1.0e-12_wp * scale_v, &
+          'Q(s,x) + x^s gamma*(s,x) /= 1')
+        rhs = x * gs1 + exp(-x) * inv_gamma(s + one)
+        scale_v = max(one, abs(gs), abs(rhs))
+        call assert_near_real(gs, rhs, 1.0e-12_wp * scale_v, 'gamma* recurrence mismatch')
+      end do
+    end do
+
+    ! Recurrence x * U(a + 1, x) = a * U(a, x) + 1 and smoothness across a = 0
+    do is = 1, size(u_a_grid)
+      s = u_a_grid(is)
+      do ix = 1, size(x_grid)
+        x = x_grid(ix)
+        u0 = u_upper_gamma(s, x)
+        u1 = u_upper_gamma(s + one, x)
+        call assert_true(u0 > zero, 'U(a, x) must be strictly positive')
+        scale_v = max(one, abs(x * u1), abs(s * u0 + one))
+        call assert_near_real(x * u1, s * u0 + one, 1.0e-11_wp * scale_v, 'U(a,x) recurrence mismatch')
+      end do
+    end do
+
+    u_m = u_upper_gamma(-1.0e-6_wp, 0.4_wp)
+    u_0 = u_upper_gamma(zero, 0.4_wp)
+    u_p = u_upper_gamma(1.0e-6_wp, 0.4_wp)
+    call assert_near_real(half * (u_m + u_p), u_0, 1.0e-10_wp, 'U(a, 0.4) discontinuous near a = 0')
+
+    call end_test()
+  end subroutine test_zeta_special_functions
+
+  subroutine test_zeta_identities_and_truncation()
+    use zeta, only : zeta_identity_term, find_optimal_t0, estimate_hyperbolic_params, eval_spectral_zeta
+    real(WP), parameter :: bolza_lams(6) = [ &
+      3.83888725884306_wp, 5.35360134118940_wp, 8.24955481520689_wp, &
+      14.7262167878228_wp, 15.0489161332720_wp, 18.6588196272474_wp]
+    integer, parameter :: bolza_mults(6) = [3, 4, 2, 4, 3, 3]
+    integer :: g
+    real(WP) :: z0a, z0b, z1, z2, t0_6, b6, lc6, t0_3, b3, lc3
+    real(WP) :: zv6, etr6, eta6, ehy6, zv3, etr3, eta3, ehy3
+    real(WP) :: direct_s4, weyl_s4, zv_s4, etr_s4, eta_s4, ehy_s4
+
+    call begin_test('zeta: exact local invariants, Bolza spectrum, and truncation error estimates')
+
+    ! Exact local invariants zeta(0) = -(g+2)/3, zeta(-1) = -(g-1)/15, zeta(-2) = -8(g-1)/315
+    do g = 2, 4
+      z0a = zeta_identity_term(zero, 0.15_wp, g)
+      z0b = zeta_identity_term(zero, 0.35_wp, g)
+      z1 = zeta_identity_term(-1.0_wp, 0.25_wp, g)
+      z2 = zeta_identity_term(-2.0_wp, 0.25_wp, g)
+      call assert_near_real(z0a, -real(g + 2, wp) / 3.0_wp, 1.0e-13_wp, 'zeta(0) exact mismatch')
+      call assert_near_real(z0a, z0b, 1.0e-14_wp, 'zeta(0) depends on t0')
+      call assert_near_real(z1, -real(g - 1, wp) / 15.0_wp, 1.0e-13_wp, 'zeta(-1) exact mismatch')
+      call assert_near_real(z2, -8.0_wp * real(g - 1, wp) / 315.0_wp, 1.0e-12_wp, 'zeta(-2) exact mismatch')
+    end do
+
+    ! Bolza first 6 distinct eigenvalues (19 modes, lam <= 18.66)
+    call find_optimal_t0(bolza_lams, bolza_mults, 2, t0_6)
+    call assert_true(t0_6 > 0.2_wp .and. t0_6 < 0.5_wp, 'Bolza 6-eig t0* out of range')
+    call estimate_hyperbolic_params(bolza_lams, bolza_mults, 2, t0_6, b6, lc6)
+    call assert_true(two * sqrt(b6) > 2.5_wp .and. two * sqrt(b6) < 3.6_wp, &
+      'Bolza inferred systole L_eff out of expected range around 3.057')
+
+    ! At s = 0, truncation error must vanish identically
+    call eval_spectral_zeta(bolza_lams, bolza_mults, 2, zero, t0_6, b6, lc6, zv6, etr6, eta6, ehy6)
+    call assert_near_real(zv6, -4.0_wp / 3.0_wp, 1.0e-13_wp, 'Bolza zeta(0) /= -4/3')
+    call assert_near_real(etr6, zero, 1.0e-15_wp, 'zeta(0) truncation error /= 0')
+
+    ! At s = -0.5 (Casimir energy), matches Bolza benchmark ~ -0.6500 within reported truncation error
+    call eval_spectral_zeta(bolza_lams, bolza_mults, 2, -half, t0_6, b6, lc6, zv6, etr6, eta6, ehy6)
+    call assert_true(eta6 > zero .and. ehy6 > zero, 'non-integer s error components must be positive')
+    call assert_near_real(etr6, eta6 + ehy6, 1.0e-15_wp, 'err_trunc /= err_tail + err_hyp')
+    call assert_near_real(zv6, -0.6500062_wp, 2.0_wp * etr6, &
+      'Bolza zeta(-1/2) outside 2x truncation error of benchmark')
+
+    ! At s = 4.0, agrees closely with direct sum + classical Weyl tail
+    call eval_spectral_zeta(bolza_lams, bolza_mults, 2, 4.0_wp, t0_6, b6, lc6, zv_s4, etr_s4, eta_s4, ehy_s4)
+    direct_s4 = sum(real(bolza_mults, wp) / (bolza_lams**4))
+    weyl_s4 = one / (3.0_wp * bolza_lams(6)**3)
+    call assert_near_real(zv_s4, direct_s4 + weyl_s4, 1.0e-4_wp, 'zeta(4) mismatch vs direct + Weyl')
+    call assert_true(etr_s4 < 1.0e-5_wp, 'Bolza zeta(4) truncation error unexpectedly large')
+
+    ! Truncating to 3 eigenvalues increases truncation error and stays consistent with shift
+    call find_optimal_t0(bolza_lams(1:3), bolza_mults(1:3), 2, t0_3)
+    call estimate_hyperbolic_params(bolza_lams(1:3), bolza_mults(1:3), 2, t0_3, b3, lc3)
+    call eval_spectral_zeta(bolza_lams(1:3), bolza_mults(1:3), 2, -half, t0_3, b3, lc3, zv3, etr3, eta3, ehy3)
+    call assert_true(etr3 > etr6, 'fewer eigenvalues should yield larger truncation error')
+    call assert_true(abs(zv3 - zv6) < 3.0_wp * etr3, 'actual truncation shift exceeds 3x estimate')
+
+    call end_test()
+  end subroutine test_zeta_identities_and_truncation
 
 end program test_unit
