@@ -807,6 +807,20 @@ atol = 1.0e-12
             self.assertEqual(proc_help.returncode, 0, proc_help.stderr)
             self.assertIn("--task", proc_help.stdout)
             self.assertIn("--lam1", proc_help.stdout)
+            self.assertIn("--version", proc_help.stdout)
+
+            # Version flags
+            for ver_flag in ("--version", "-V"):
+                with self.subTest(ver_flag=ver_flag):
+                    proc_ver = subprocess.run(
+                        [str(HYPERMODES_BIN), ver_flag],
+                        cwd=tmp,
+                        capture_output=True,
+                        text=True,
+                        timeout=30,
+                    )
+                    self.assertEqual(proc_ver.returncode, 0, proc_ver.stderr)
+                    self.assertRegex(proc_ver.stdout.strip(), r"^hypermodes \d+\.\d+\.\d+")
 
             # Invalid CLI usage
             for bad_args in [

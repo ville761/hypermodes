@@ -60,7 +60,7 @@ program emodes
   character(len=200) :: iomsg_buf
   character(len=512) :: input_file
   character(len=3) :: cid
-  logical :: show_help
+  logical :: show_help, show_version
   ! input parameters
   namelist /input/ell1,ell2,ell3,t1,t2,t3,N,lam0,lam1,dlam1,dlam2,nb1,ouf, &
     nsig,bisec,nbi,sig0,ouf2,nr,rtol,atol,dl,task,tans, &
@@ -170,9 +170,17 @@ program emodes
   input_file = 'input.dat'
   explicit_input = .false.
   show_help = .false.
-  call walk_cli_args(input_file, explicit_input, show_help, apply=.false.)
+  show_version = .false.
+  call walk_cli_args(input_file, explicit_input, show_help, show_version, apply=.false.)
   if(show_help) then
     call print_cli_help()
+#if MPI==1
+    call MPI_finalize(ierr)
+#endif
+    stop
+  end if
+  if(show_version) then
+    write(*, '(A)') 'hypermodes ' // HYPERMODES_VERSION
 #if MPI==1
     call MPI_finalize(ierr)
 #endif
@@ -196,7 +204,7 @@ program emodes
     end if
     close(98)
   end if
-  call walk_cli_args(input_file, explicit_input, show_help, apply=.true.)
+  call walk_cli_args(input_file, explicit_input, show_help, show_version, apply=.true.)
 
   use_general = (genus /= 2 .or. any(pants /= 0) .or. any(ell > zero) .or. chart_mode /= 0 .or. svd_mode /= 0)
 
@@ -664,9 +672,9 @@ contains
     end select
   end subroutine handle_cli_option
 
-  subroutine walk_cli_args(in_file, has_explicit_in, help_requested, apply)
+  subroutine walk_cli_args(in_file, has_explicit_in, help_requested, version_requested, apply)
     character(len=*), intent(inout) :: in_file
-    logical, intent(inout) :: has_explicit_in, help_requested
+    logical, intent(inout) :: has_explicit_in, help_requested, version_requested
     logical, intent(in) :: apply
 
     integer :: i, total_args, alen, astat, eq_pos
@@ -684,6 +692,10 @@ contains
 
       if(trim(arg) == '-h' .or. trim(arg) == '--help') then
         help_requested = .true.
+        return
+      end if
+      if(trim(arg) == '-V' .or. trim(arg) == '--version') then
+        version_requested = .true.
         return
       end if
 
@@ -760,6 +772,7 @@ contains
     write(*, '(A)') '  --zeta-t0 <r> (--t0)    Heat-trace splitting t0 (0 = auto plateau, task=7)'
     write(*, '(A)') '  --ouf/--ouf2/--ouf3/--ouf4/--ouf6 <name>  Output/input basenames'
     write(*, '(A)') '  -h, --help              Show this help message and exit'
+    write(*, '(A)') '  -V, --version           Show version information and exit'
   end subroutine print_cli_help
 
 end program emodes

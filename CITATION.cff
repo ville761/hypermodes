@@ -1,0 +1,39 @@
+cff-version: 1.2.0
+title: Hypermodes
+message: "If you use this software, please cite both the software and the associated paper using the metadata in this file."
+type: software
+authors:
+  - family-names: Uski
+    given-names: Ville
+    email: ville.uski@stfc.ac.uk
+  - family-names: Strohmaier
+    given-names: Alexander
+repository-code: "https://github.com/ville761/hypermodes"
+license: GPL-3.0-or-later
+version: "2.1.0"
+date-released: "2026-12-13"
+keywords:
+  - hyperbolic surfaces
+  - Laplace-Beltrami operator
+  - eigenvalues
+  - eigenfunctions
+  - spectral zeta function
+  - Fortran
+preferred-citation:
+  type: article
+  authors:
+    - family-names: Strohmaier
+      given-names: Alexander
+    - family-names: Uski
+      given-names: Ville
+  title: "An Algorithm for the Computation of Eigenvalues, Spectral Zeta Functions and Zeta-Determinants on Hyperbolic Surfaces"
+  journal: "Communications in Mathematical Physics"
+  year: 2013
+  volume: 317
+  issue: 3
+  start: 827
+  end: 869
+  doi: "10.1007/s00220-012-1557-1"
+  identifiers:
+    - type: other
+      value: "arXiv:1110.2150"

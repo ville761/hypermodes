@@ -14,6 +14,7 @@
     !along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 module params
+  character(len=*), parameter :: HYPERMODES_VERSION = '2.1.0'
   integer, parameter :: WP = kind(1.0D0)
   ! 32-bit integer kind for standard LP64 LAPACK/BLAS; change to selected_int_kind(18) for ILP64 MKL
   integer, parameter :: LAPACK_INT = selected_int_kind(9)
